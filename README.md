@@ -30,6 +30,22 @@ codiprobe scan quantum                        # scans a scope of the workspace a
 - A host marked internal is refused when it turns out to have a public address.
 - **It uploads `result.json` and nothing else:** the endpoints and what was measured on them. Add `--out DIR` to keep a copy.
 
+To scan at an interval, keep the runner going on a server:
+
+```sh
+codiprobe daemon --every 24h
+```
+
+It scans all scopes of the workspace, or the one after `--scope`, and checks in every hour so the dashboard can warn you when
+it goes silent. If the workspace can't be reached, it keeps the last result in memory and tries again every hour. With Docker:
+
+```sh
+docker run --rm -v codiprobe:/config ghcr.io/codiprobe/runner login --url https://YOUR-DASHBOARD --name office
+docker run -d --name codiprobe --restart unless-stopped -v codiprobe:/config ghcr.io/codiprobe/runner daemon
+```
+
+The volume holds the key of this runner.
+
 Without a workspace:
 
 ```sh

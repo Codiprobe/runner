@@ -4,6 +4,12 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.2
+
+- `codiprobe daemon` keeps running: it scans the scopes of the workspace at an interval, uploads the results and checks in every
+  hour.
+- The Docker image keeps the key of a linked runner in `/config`. `docker stop` ends it at once.
+
 ## 0.1.0-rc.1
 
 First release, as a test version.

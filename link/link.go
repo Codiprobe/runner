@@ -284,6 +284,16 @@ func (c *Config) Scopes(ctx context.Context) ([]ScopeInfo, error) {
 	return out.Scopes, err
 }
 
+// Heartbeat says that this runner is alive and how often it scans by itself.
+func (c *Config) Heartbeat(ctx context.Context, version string, every time.Duration) error {
+	body, err := json.Marshal(map[string]any{"version": version, "every_seconds": int(every.Seconds())})
+	if err != nil {
+		return err
+	}
+	var out struct{}
+	return c.call(ctx, http.MethodPost, "/api/heartbeat", body, &out)
+}
+
 // SignedScope is a scope the control plane signed for this runner.
 type SignedScope struct {
 	ID      string

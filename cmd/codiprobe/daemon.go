@@ -1,0 +1,127 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/codiprobe/runner/link"
+)
+
+const (
+	checkIn  = time.Hour
+	minEvery = time.Hour
+	maxEvery = 30 * 24 * time.Hour
+)
+
+// job is what the daemon remembers of one scope. Only in memory: after a restart it scans again.
+type job struct {
+	next    time.Time
+	pending []byte // a result that could not be uploaded yet
+}
+
+type daemonRun struct {
+	config *link.Config
+	every  time.Duration
+	scope  string // only this one, when set
+	opts   options
+	jobs   map[string]*job
+	out    io.Writer
+}
+
+func daemon(ctx context.Context, args []string, out io.Writer) error {
+	d := &daemonRun{jobs: map[string]*job{}, out: out}
+	err := parse("daemon", args, out, func(fs *flag.FlagSet) {
+		fs.DurationVar(&d.every, "every", 24*time.Hour, "")
+		fs.StringVar(&d.scope, "scope", "", "")
+		d.opts.define(fs)
+	})
+	if err != nil {
+		return err
+	}
+	if d.every < minEvery || d.every > maxEvery {
+		return errors.New("--every must be between 1h and 720h")
+	}
+	if d.config, err = linked(); err != nil {
+		return err
+	}
+	d.log("Scanning for the workspace %q every %s", d.config.Workspace, d.every)
+	for {
+		start := time.Now()
+		d.round(ctx, start)
+		select {
+		case <-ctx.Done():
+			d.log("Stopped")
+			return nil
+		case <-time.After(time.Until(start.Add(checkIn))):
+		}
+	}
+}
+
+// round checks in, scans what is due and uploads what is waiting. An error is logged and never ends the daemon: the next
+// round tries again, also when the runner was revoked or a proxy in between refused the request.
+func (d *daemonRun) round(ctx context.Context, now time.Time) {
+	if err := d.config.Heartbeat(ctx, version, d.every); err != nil {
+		d.log("Could not check in: %v", err)
+	}
+	scopes := []link.ScopeInfo{{ID: d.scope, Name: d.scope}}
+	if d.scope == "" {
+		var err error
+		if scopes, err = d.config.Scopes(ctx); err != nil {
+			d.log("Could not read the scopes: %v", err)
+			return
+		}
+	}
+	current := map[string]*job{}
+	for _, s := range scopes {
+		if ctx.Err() != nil {
+			return
+		}
+		j := d.jobs[s.ID]
+		if j == nil {
+			j = &job{}
+		}
+		current[s.ID] = j
+		if err := d.handle(ctx, s.ID, j, now); err != nil && ctx.Err() == nil {
+			d.log("Scope %s: %v", s.Name, err)
+		}
+	}
+	d.jobs = current // forgets scopes that are gone
+}
+
+func (d *daemonRun) handle(ctx context.Context, id string, j *job, now time.Time) error {
+	if !now.Before(j.next) {
+		signed, err := d.config.Scope(ctx, id)
+		if err != nil {
+			return err
+		}
+		doc := linkedDoc(signed)
+		data, err := measure(ctx, signed.Scope, &doc, d.opts, d.out)
+		if err != nil {
+			return err
+		}
+		j.next, j.pending = now.Add(d.every), data
+	}
+	if j.pending == nil {
+		return nil
+	}
+	url, err := d.config.Upload(ctx, j.pending)
+	var api *link.APIError
+	if errors.As(err, &api) && (api.Status == http.StatusUnprocessableEntity || api.Status == http.StatusRequestEntityTooLarge) {
+		j.pending = nil // the same document would be refused again
+	}
+	if err != nil {
+		return fmt.Errorf("the upload failed: %w", err)
+	}
+	j.pending = nil
+	d.log("Uploaded: %s", url)
+	return nil
+}
+
+func (d *daemonRun) log(format string, args ...any) {
+	fmt.Fprintf(d.out, time.Now().UTC().Format(time.RFC3339)+" "+format+"\n", args...)
+}

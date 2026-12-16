@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/codiprobe/runner/link"
@@ -34,17 +35,21 @@ const usage = `Usage:
       Scans a scope of the workspace and uploads the result. --scope may be left out when there is only one.
   codiprobe scan quantum --offline --scope scope.yaml [--out DIR] [--timeout 10s]
       Scans a scope file and writes result.json, report.md and report.html to DIR. Connects to nothing else.
-      --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
+  codiprobe daemon [--every 24h] [--scope SCOPE-ID] [--timeout 10s]
+      Keeps running: scans the scopes of the workspace at that interval (1h to 720h) and uploads the results. --scope limits
+      it to one scope. Checks in with the workspace every hour, so that it can warn you when this machine goes silent.
   codiprobe upload result.json
       Uploads a result that was written earlier.
   codiprobe --version
+
+For scan and daemon: --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
 
 It measures the TLS and SSH key exchange, versions, ciphers and certificates of the endpoints in the scope.
 Scan only what you have authority over.
 `
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "codiprobe:", err)
@@ -61,6 +66,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return login(ctx, args[1:], out)
 	case len(args) >= 2 && args[0] == "scan" && args[1] == "quantum":
 		return scan(ctx, args[2:], out)
+	case len(args) >= 1 && args[0] == "daemon":
+		return daemon(ctx, args[1:], out)
 	case len(args) == 2 && args[0] == "upload":
 		return upload(ctx, args[1], out)
 	}
@@ -123,21 +130,14 @@ func linked() (*link.Config, error) {
 }
 
 func scan(ctx context.Context, args []string, out io.Writer) error {
-	var offline, publicOnly bool
+	var offline bool
 	var scopeArg, dir string
-	var timeout time.Duration
-	var deny []netip.Prefix
+	var o options
 	err := parse("scan quantum", args, out, func(fs *flag.FlagSet) {
 		fs.BoolVar(&offline, "offline", false, "")
-		fs.BoolVar(&publicOnly, "public-only", false, "")
+		o.define(fs)
 		fs.StringVar(&scopeArg, "scope", "", "")
 		fs.StringVar(&dir, "out", "", "")
-		fs.DurationVar(&timeout, "timeout", 10*time.Second, "")
-		fs.Func("deny", "", func(v string) error {
-			p, err := parseRange(v)
-			deny = append(deny, p)
-			return err
-		})
 	})
 	if err != nil {
 		return err
@@ -145,7 +145,7 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 
 	var c *link.Config
 	var s *scope.Scope
-	doc := result.Scan{SchemaVersion: result.SchemaVersion, Module: "quantum", RunnerVersion: version, Endpoints: []result.Endpoint{}}
+	var doc result.Scan
 	if offline {
 		if scopeArg == "" {
 			return errors.New("--scope is required")
@@ -165,10 +165,8 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		s = signed.Scope
-		doc.Mode, doc.Trust, doc.Scope.ID, doc.Scope.Version = "linked", "reported", signed.ID, signed.Version
+		s, doc = signed.Scope, linkedDoc(signed)
 	}
-	doc.Scope.Name, doc.Scope.SHA256, doc.Scope.AuthorizedBy, doc.Scope.AuthorizedAt = s.Name, s.SHA256, s.AuthorizedBy, s.AuthorizedAt
 	if dir != "" {
 		// Before the scan: a result that can't be written would mean scanning twice. Private: it describes a network.
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -176,23 +174,7 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 
-	guard := scope.NewGuard(s)
-	guard.PublicOnly, guard.Deny = publicOnly, deny
-	p := &probe.Prober{Guard: guard, Timeout: timeout}
-	doc.StartedAt = time.Now().UTC().Truncate(time.Second)
-	endpoints := s.Endpoints()
-	for i, ep := range endpoints {
-		for _, r := range p.Probe(ctx, ep) {
-			doc.Endpoints = append(doc.Endpoints, r)
-			fmt.Fprintf(out, "[%d/%d] %s (%s) %s: %s\n", i+1, len(endpoints), ep, ep.Protocol, r.Address, r.Verdict)
-		}
-		if ctx.Err() != nil {
-			return errors.New("interrupted, nothing written")
-		}
-	}
-	doc.FinishedAt = time.Now().UTC().Truncate(time.Second)
-
-	data, err := json.MarshalIndent(doc, "", "  ")
+	data, err := measure(ctx, s, &doc, o, out)
 	if err != nil {
 		return err
 	}
@@ -216,6 +198,50 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintln(out, "Uploaded:", url)
 	return nil
+}
+
+// options are the settings of a scan that the command line sets.
+type options struct {
+	publicOnly bool
+	deny       []netip.Prefix
+	timeout    time.Duration
+}
+
+func (o *options) define(fs *flag.FlagSet) {
+	fs.BoolVar(&o.publicOnly, "public-only", false, "")
+	fs.DurationVar(&o.timeout, "timeout", 10*time.Second, "")
+	fs.Func("deny", "", func(v string) error {
+		p, err := parseRange(v)
+		o.deny = append(o.deny, p)
+		return err
+	})
+}
+
+func linkedDoc(s *link.SignedScope) (doc result.Scan) {
+	doc.Mode, doc.Trust, doc.Scope.ID, doc.Scope.Version = "linked", "reported", s.ID, s.Version
+	return doc
+}
+
+// measure scans every endpoint of s, completes doc and returns it as JSON.
+func measure(ctx context.Context, s *scope.Scope, doc *result.Scan, o options, out io.Writer) ([]byte, error) {
+	doc.SchemaVersion, doc.Module, doc.RunnerVersion, doc.Endpoints = result.SchemaVersion, "quantum", version, []result.Endpoint{}
+	doc.Scope.Name, doc.Scope.SHA256, doc.Scope.AuthorizedBy, doc.Scope.AuthorizedAt = s.Name, s.SHA256, s.AuthorizedBy, s.AuthorizedAt
+	guard := scope.NewGuard(s)
+	guard.PublicOnly, guard.Deny = o.publicOnly, o.deny
+	p := &probe.Prober{Guard: guard, Timeout: o.timeout}
+	doc.StartedAt = time.Now().UTC().Truncate(time.Second)
+	endpoints := s.Endpoints()
+	for i, ep := range endpoints {
+		for _, r := range p.Probe(ctx, ep) {
+			doc.Endpoints = append(doc.Endpoints, r)
+			fmt.Fprintf(out, "[%d/%d] %s (%s) %s: %s\n", i+1, len(endpoints), ep, ep.Protocol, r.Address, r.Verdict)
+		}
+		if ctx.Err() != nil {
+			return nil, errors.New("interrupted, nothing written")
+		}
+	}
+	doc.FinishedAt = time.Now().UTC().Truncate(time.Second)
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 func defaultDir() string { return "codiprobe-" + time.Now().Format("20060102-150405") }
