@@ -12,10 +12,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +27,7 @@ import (
 	"github.com/codiprobe/runner/report"
 	"github.com/codiprobe/runner/result"
 	"github.com/codiprobe/runner/scope"
+	"github.com/codiprobe/runner/web"
 )
 
 var version = "dev"
@@ -35,7 +39,7 @@ const usage = `Usage:
       Scans a scope of the workspace and uploads the result. --scope may be left out when there is only one.
   codiprobe scan quantum --offline --scope scope.yaml [--out DIR] [--timeout 10s]
       Scans a scope file and writes result.json, report.md and report.html to DIR. Connects to nothing else.
-  codiprobe daemon [--every 24h] [--scope SCOPE-ID] [--timeout 10s]
+  codiprobe daemon [--every 24h] [--modules quantum,surface] [--scope SCOPE-ID] [--timeout 10s]
       Keeps running: scans the scopes of the workspace at that interval (1h to 720h) and uploads the results. --scope limits
       it to one scope. Checks in with the workspace every hour, so that it can warn you when this machine goes silent.
   codiprobe upload result.json
@@ -44,7 +48,9 @@ const usage = `Usage:
 
 For scan and daemon: --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
 
-It measures the TLS and SSH key exchange, versions, ciphers and certificates of the endpoints in the scope.
+scan quantum measures the TLS and SSH key exchange, versions, ciphers and certificates of the endpoints in the scope.
+scan surface visits the front page of every HTTPS endpoint: security headers, cookies, redirects. It also asks for about 20
+files that should not be public, such as /.env. Secrets in them are removed on this machine. --skip-files leaves them out.
 Scan only what you have authority over.
 `
 
@@ -64,8 +70,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	case len(args) >= 1 && args[0] == "login":
 		return login(ctx, args[1:], out)
-	case len(args) >= 2 && args[0] == "scan" && args[1] == "quantum":
-		return scan(ctx, args[2:], out)
+	case len(args) >= 2 && args[0] == "scan" && modules[args[1]] != nil:
+		return scan(ctx, args[1], args[2:], out)
 	case len(args) >= 1 && args[0] == "daemon":
 		return daemon(ctx, args[1:], out)
 	case len(args) == 2 && args[0] == "upload":
@@ -129,11 +135,11 @@ func linked() (*link.Config, error) {
 	return link.Load(path)
 }
 
-func scan(ctx context.Context, args []string, out io.Writer) error {
+func scan(ctx context.Context, module string, args []string, out io.Writer) error {
 	var offline bool
 	var scopeArg, dir string
 	var o options
-	err := parse("scan quantum", args, out, func(fs *flag.FlagSet) {
+	err := parse("scan "+module, args, out, func(fs *flag.FlagSet) {
 		fs.BoolVar(&offline, "offline", false, "")
 		o.define(fs)
 		fs.StringVar(&scopeArg, "scope", "", "")
@@ -145,7 +151,7 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 
 	var c *link.Config
 	var s *scope.Scope
-	var doc result.Scan
+	var doc result.Scan // only the head; the module fills in the rest
 	if offline {
 		if scopeArg == "" {
 			return errors.New("--scope is required")
@@ -174,12 +180,12 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 
-	data, err := measure(ctx, s, &doc, o, out)
+	data, files, err := modules[module](ctx, s, doc, o, out)
 	if err != nil {
 		return err
 	}
 	if dir != "" {
-		if err := write(dir, &doc, data, out); err != nil {
+		if err := write(dir, files, out); err != nil {
 			return err
 		}
 	}
@@ -190,7 +196,7 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		if dir == "" { // don't lose the scan
 			dir = defaultDir()
-			if werr := errors.Join(os.MkdirAll(dir, 0o700), write(dir, &doc, data, out)); werr != nil {
+			if werr := errors.Join(os.MkdirAll(dir, 0o700), write(dir, files, out)); werr != nil {
 				return errors.Join(err, werr)
 			}
 		}
@@ -203,12 +209,14 @@ func scan(ctx context.Context, args []string, out io.Writer) error {
 // options are the settings of a scan that the command line sets.
 type options struct {
 	publicOnly bool
+	skipFiles  bool
 	deny       []netip.Prefix
 	timeout    time.Duration
 }
 
 func (o *options) define(fs *flag.FlagSet) {
 	fs.BoolVar(&o.publicOnly, "public-only", false, "")
+	fs.BoolVar(&o.skipFiles, "skip-files", false, "")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Second, "")
 	fs.Func("deny", "", func(v string) error {
 		p, err := parseRange(v)
@@ -222,14 +230,30 @@ func linkedDoc(s *link.SignedScope) (doc result.Scan) {
 	return doc
 }
 
-// measure scans every endpoint of s, completes doc and returns it as JSON.
-func measure(ctx context.Context, s *scope.Scope, doc *result.Scan, o options, out io.Writer) ([]byte, error) {
-	doc.SchemaVersion, doc.Module, doc.RunnerVersion, doc.Endpoints = result.SchemaVersion, "quantum", version, []result.Endpoint{}
+// module scans every endpoint of s that it applies to. doc holds the head of the document. It returns the document, and the files
+// to write for people: the document itself too.
+type module func(ctx context.Context, s *scope.Scope, doc result.Scan, o options, out io.Writer) ([]byte, map[string][]byte, error)
+
+var modules = map[string]module{"quantum": quantum, "surface": surface}
+
+func (o *options) guard(s *scope.Scope) *scope.Guard {
+	g := scope.NewGuard(s)
+	g.PublicOnly, g.Deny = o.publicOnly, o.deny
+	return g
+}
+
+func begin(doc *result.Scan, name, schema string, s *scope.Scope) {
+	doc.SchemaVersion, doc.Module, doc.RunnerVersion = schema, name, version
 	doc.Scope.Name, doc.Scope.SHA256, doc.Scope.AuthorizedBy, doc.Scope.AuthorizedAt = s.Name, s.SHA256, s.AuthorizedBy, s.AuthorizedAt
-	guard := scope.NewGuard(s)
-	guard.PublicOnly, guard.Deny = o.publicOnly, o.deny
-	p := &probe.Prober{Guard: guard, Timeout: o.timeout}
 	doc.StartedAt = time.Now().UTC().Truncate(time.Second)
+}
+
+var errInterrupted = errors.New("interrupted, nothing written")
+
+func quantum(ctx context.Context, s *scope.Scope, doc result.Scan, o options, out io.Writer) ([]byte, map[string][]byte, error) {
+	begin(&doc, "quantum", result.SchemaVersion, s)
+	doc.Endpoints = []result.Endpoint{}
+	p := &probe.Prober{Guard: o.guard(s), Timeout: o.timeout}
 	endpoints := s.Endpoints()
 	for i, ep := range endpoints {
 		for _, r := range p.Probe(ctx, ep) {
@@ -237,11 +261,39 @@ func measure(ctx context.Context, s *scope.Scope, doc *result.Scan, o options, o
 			fmt.Fprintf(out, "[%d/%d] %s (%s) %s: %s\n", i+1, len(endpoints), ep, ep.Protocol, r.Address, r.Verdict)
 		}
 		if ctx.Err() != nil {
-			return nil, errors.New("interrupted, nothing written")
+			return nil, nil, errInterrupted
 		}
 	}
 	doc.FinishedAt = time.Now().UTC().Truncate(time.Second)
-	return json.MarshalIndent(doc, "", "  ")
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	md, html, err := report.Render(&doc)
+	return data, map[string][]byte{"result.json": data, "report.md": md, "report.html": html}, err
+}
+
+func surface(ctx context.Context, s *scope.Scope, head result.Scan, o options, out io.Writer) ([]byte, map[string][]byte, error) {
+	begin(&head, "surface", result.WebSchemaVersion, s)
+	doc := result.WebScan{Scan: head, Endpoints: []result.Web{}}
+	c := &web.Checker{Guard: o.guard(s), Timeout: o.timeout, Version: version, SkipFiles: o.skipFiles}
+	endpoints := slices.DeleteFunc(s.Endpoints(), func(ep scope.Endpoint) bool { return !web.Applies(ep) })
+	for i, ep := range endpoints {
+		for _, r := range c.Check(ctx, ep) {
+			doc.Endpoints = append(doc.Endpoints, r)
+			fmt.Fprintf(out, "[%d/%d] %s %s: %s, %d issues\n", i+1, len(endpoints), ep, r.Address, r.Status, len(r.Issues))
+		}
+		if ctx.Err() != nil {
+			return nil, nil, errInterrupted
+		}
+	}
+	doc.FinishedAt = time.Now().UTC().Truncate(time.Second)
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	md, err := report.RenderWeb(&doc)
+	return data, map[string][]byte{"result.json": data, "report.md": md}, err
 }
 
 func defaultDir() string { return "codiprobe-" + time.Now().Format("20060102-150405") }
@@ -267,17 +319,13 @@ func chooseScope(ctx context.Context, c *link.Config, id string) (*link.SignedSc
 	return c.Scope(ctx, id)
 }
 
-func write(dir string, doc *result.Scan, data []byte, out io.Writer) error {
-	md, html, err := report.Render(doc)
-	if err != nil {
-		return err
-	}
-	for name, content := range map[string][]byte{"result.json": data, "report.md": md, "report.html": html} {
+func write(dir string, files map[string][]byte, out io.Writer) error {
+	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintln(out, "Wrote result.json, report.md and report.html to", dir)
+	fmt.Fprintf(out, "Wrote %s to %s\n", strings.Join(slices.Sorted(maps.Keys(files)), ", "), dir)
 	return nil
 }
 

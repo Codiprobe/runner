@@ -67,7 +67,30 @@ func TestVPN(t *testing.T) {
 
 // The published schema must list exactly the fields the code writes.
 func TestSchemaMatchesCode(t *testing.T) {
-	data, err := os.ReadFile("../schema/result-v1.schema.json")
+	check := schemaCheck(t, "result-v1")
+	check("", reflect.TypeFor[Scan]())
+	check("scope", reflect.TypeFor[Scope]())
+	check("endpoint", reflect.TypeFor[Endpoint]())
+	check("group", reflect.TypeFor[Group]())
+	check("certificate", reflect.TypeFor[Certificate]())
+	check("issue", reflect.TypeFor[Issue]())
+}
+
+func TestSurfaceSchemaMatchesCode(t *testing.T) {
+	check := schemaCheck(t, "surface-v1")
+	check("", reflect.TypeFor[Scan]())
+	check("scope", reflect.TypeFor[Scope]())
+	check("web", reflect.TypeFor[Web]())
+	check("cookie", reflect.TypeFor[Cookie]())
+	check("exposed", reflect.TypeFor[Exposed]())
+	check("line", reflect.TypeFor[Line]())
+	check("secret", reflect.TypeFor[Secret]())
+	check("issue", reflect.TypeFor[Issue]())
+}
+
+func schemaCheck(t *testing.T, name string) func(string, reflect.Type) {
+	t.Helper()
+	data, err := os.ReadFile("../schema/" + name + ".schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +105,11 @@ func TestSchemaMatchesCode(t *testing.T) {
 	if err := json.Unmarshal(data, &schema); err != nil {
 		t.Fatal(err)
 	}
-	check := func(name string, typ reflect.Type, o object) {
+	return func(name string, typ reflect.Type) {
+		o := schema.object
+		if name != "" {
+			o = schema.Defs[name]
+		}
 		var all, required []string
 		for f := range typ.Fields() {
 			field, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -105,10 +132,4 @@ func TestSchemaMatchesCode(t *testing.T) {
 			t.Errorf("%s required: code %v, schema %v", name, required, o.Required)
 		}
 	}
-	check("scan", reflect.TypeFor[Scan](), schema.object)
-	check("scope", reflect.TypeFor[Scope](), schema.Defs["scope"])
-	check("endpoint", reflect.TypeFor[Endpoint](), schema.Defs["endpoint"])
-	check("group", reflect.TypeFor[Group](), schema.Defs["group"])
-	check("certificate", reflect.TypeFor[Certificate](), schema.Defs["certificate"])
-	check("issue", reflect.TypeFor[Issue](), schema.Defs["issue"])
 }

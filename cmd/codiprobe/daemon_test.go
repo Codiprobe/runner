@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestDaemonRounds(t *testing.T) {
 	defer srv.Close()
 
 	d := &daemonRun{config: &link.Config{URL: srv.URL, RunnerID: "run_1", ServerKey: public, Seed: make([]byte, ed25519.SeedSize)},
-		every: 2 * time.Hour, opts: options{timeout: time.Second}, jobs: map[string]*job{}, out: io.Discard}
+		every: 2 * time.Hour, modules: []string{"quantum"}, opts: options{timeout: time.Second}, jobs: map[string]*job{}, out: io.Discard}
 	start := time.Now()
 	for i, step := range []struct {
 		after                  time.Duration
@@ -90,5 +91,11 @@ func TestDaemonInterval(t *testing.T) {
 		if err := daemon(context.Background(), []string{"--every", every}, io.Discard); err == nil || err.Error() != "--every must be between 1h and 720h" {
 			t.Errorf("%s: %v", every, err)
 		}
+	}
+}
+
+func TestDaemonModules(t *testing.T) {
+	if err := daemon(context.Background(), []string{"--modules", "quantum,live"}, io.Discard); err == nil || !strings.Contains(err.Error(), `"live"`) {
+		t.Error(err)
 	}
 }

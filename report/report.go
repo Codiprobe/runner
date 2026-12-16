@@ -18,17 +18,17 @@ import (
 //go:embed report.md.tmpl
 var mdSource string
 
+//go:embed surface.md.tmpl
+var surfaceSource string
+
 //go:embed report.html.tmpl
 var htmlSource string
 
 var funcs = map[string]any{
 	"addr": func(e result.Endpoint) string {
-		hostPort := net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
-		if e.Address == "" || e.Address == e.Host {
-			return hostPort
-		}
-		return hostPort + " at " + e.Address
+		return address(e.Host, e.Port, e.Address)
 	},
+	"web": func(e result.Web) string { return address(e.Host, e.Port, e.Address) },
 	"level": func(l string) string {
 		return map[string]string{result.Insufficient: "insufficient", result.PhaseOut: "to be phased out"}[l]
 	},
@@ -41,9 +41,18 @@ var funcs = map[string]any{
 	"md": escapeMarkdown,
 }
 
+func address(host string, port int, at string) string {
+	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
+	if at == "" || at == host {
+		return hostPort
+	}
+	return hostPort + " at " + at
+}
+
 var (
-	mdTemplate   = texttemplate.Must(texttemplate.New("md").Funcs(funcs).Parse(mdSource))
-	htmlTemplate = htmltemplate.Must(htmltemplate.New("html").Funcs(funcs).Parse(htmlSource))
+	surfaceTemplate = texttemplate.Must(texttemplate.New("surface").Funcs(funcs).Parse(surfaceSource))
+	mdTemplate      = texttemplate.Must(texttemplate.New("md").Funcs(funcs).Parse(mdSource))
+	htmlTemplate    = htmltemplate.Must(htmltemplate.New("html").Funcs(funcs).Parse(htmlSource))
 )
 
 type view struct {
@@ -72,6 +81,13 @@ func Render(s *result.Scan) (md, html []byte, err error) {
 		return nil, nil, err
 	}
 	return m.Bytes(), h.Bytes(), nil
+}
+
+// RenderWeb returns the Markdown report of a surface scan.
+func RenderWeb(s *result.WebScan) ([]byte, error) {
+	var b bytes.Buffer
+	err := surfaceTemplate.Execute(&b, s)
+	return b.Bytes(), err
 }
 
 // escapeMarkdown makes text from a server (names, banners, errors) harmless in a table cell or a list.

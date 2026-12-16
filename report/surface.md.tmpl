@@ -1,0 +1,14 @@
+# Codiprobe Surface: {{md .Scope.Name}}
+
+{{if eq .Mode "linked"}}**Local copy.** Measured by a runner linked to a workspace. Not signed.{{else}}**Unverified local report.** Measured by a runner that is not linked to a workspace. Not signed.{{end}}
+
+Measured {{date .StartedAt}} to {{date .FinishedAt}} with runner {{md .RunnerVersion}}. One ordinary visit to the front page of each
+HTTPS endpoint, and requests for files that should not be public. "No issues" means that these checks found none, at that time.
+{{range .Endpoints}}
+## {{md (web .)}}
+
+{{if eq .Status "measured"}}Answered with HTTP {{.HTTPStatus}}{{if .RedirectTo}}, a redirect to {{md .RedirectTo}}{{end}}.{{else if eq .Status "not_http"}}Not a website.{{else}}Not measured: {{md .Error}}{{end}}
+{{range .Issues}}
+- **{{.Severity}}:** {{md .Message}}{{else}}{{if eq .Status "measured"}}
+No issues.{{end}}{{end}}
+{{end}}

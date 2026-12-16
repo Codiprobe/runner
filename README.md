@@ -23,12 +23,20 @@ codiprobe login --url https://YOUR-DASHBOARD  # once; a person approves it in th
 codiprobe scan quantum                        # scans a scope of the workspace and uploads the result
 ```
 
+`codiprobe scan surface` takes the same options. It visits the front page of every HTTPS endpoint in the scope, like a browser, and
+reports security headers, cookie flags, redirects and CORS. It stores no page content and no cookie values.
+
+It also asks for about 20 files and pages that should not be public ([the list](./web/exposed.go)). When one is there, the result says
+where, and shows its settings **without the secrets**: they are removed on this machine, before anything is written or sent. Only
+names and values that are recognised as harmless stay ([how](./web/redact.go)). A firewall may see these requests as an attack: the
+runner stops after a few refusals, and `--skip-files` leaves them out.
+
 - `login` makes a key for this machine, stored in `codiprobe/runner.json` in your config directory (or
   `$CODIPROBE_CONFIG`), readable only by you. It signs every request with it. Compare the key that `login` shows with the
   one in the dashboard.
 - The runner scans only a scope that the control plane signed for it, less than an hour ago.
 - A host marked internal is refused when it turns out to have a public address.
-- **It uploads `result.json` and nothing else:** the endpoints and what was measured on them. Add `--out DIR` to keep a copy.
+- **It uploads `result.json` and nothing else:** the endpoints, what was measured on them and the issues found. Add `--out DIR` to keep a copy.
 
 To scan at an interval, keep the runner going on a server:
 
@@ -36,7 +44,7 @@ To scan at an interval, keep the runner going on a server:
 codiprobe daemon --every 24h
 ```
 
-It scans all scopes of the workspace, or the one after `--scope`, and checks in every hour so the dashboard can warn you when
+It runs both scans on all scopes of the workspace (or the one after `--scope`; `--modules quantum` leaves the web checks out), and checks in every hour so the dashboard can warn you when
 it goes silent. If the workspace can't be reached, it keeps the last result in memory and tries again every hour. With Docker:
 
 ```sh

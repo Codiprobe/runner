@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codiprobe surface result, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "endpoints",
+    "finished_at",
+    "mode",
+    "module",
+    "runner_version",
+    "schema_version",
+    "scope",
+    "started_at",
+    "trust"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\."
+    },
+    "module": {
+      "type": "string",
+      "enum": [
+        "surface"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "linked",
+        "offline"
+      ]
+    },
+    "trust": {
+      "type": "string",
+      "enum": [
+        "reported",
+        "unverified"
+      ]
+    },
+    "runner_version": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "finished_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/web"
+      }
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authorized_at",
+        "authorized_by",
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "authorized_by": {
+          "type": "string"
+        },
+        "authorized_at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string",
+          "description": "The workspace's scope, when the runner is linked"
+        },
+        "version": {
+          "type": "integer"
+        }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "severity"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "info"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ncsc_level": {
+          "type": "string",
+          "enum": [
+            "insufficient",
+            "to_be_phased_out"
+          ],
+          "description": "Level in the NCSC TLS guidelines 2025-05, where they rate it"
+        }
+      }
+    },
+    "cookie": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "http_only",
+        "name",
+        "secure"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "secure": {
+          "type": "boolean"
+        },
+        "http_only": {
+          "type": "boolean"
+        },
+        "same_site": {
+          "type": "string",
+          "enum": [
+            "lax",
+            "strict",
+            "none"
+          ]
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "issues",
+        "measured_at",
+        "port",
+        "status"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "server_name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "measured",
+            "unreachable",
+            "error",
+            "not_http"
+          ]
+        },
+        "error": {
+          "type": "string"
+        },
+        "http_status": {
+          "type": "integer"
+        },
+        "redirect_to": {
+          "type": "string",
+          "description": "Scheme and host of a redirect to elsewhere, which is not followed"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Only the headers the checks are about"
+        },
+        "cookies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cookie"
+          },
+          "description": "Without their values"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "exposed": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/exposed"
+          },
+          "description": "Files and pages that should not be public"
+        },
+        "files_checked": {
+          "type": "boolean",
+          "description": "Every file on the list was asked for; without it, a missing finding says nothing"
+        }
+      }
+    },
+    "exposed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "env",
+            "git",
+            "php_config",
+            "cloud_credentials",
+            "private_key",
+            "database_dump",
+            "password_file",
+            "phpinfo",
+            "server_status",
+            "actuator",
+            "directory_listing"
+          ]
+        },
+        "size": {
+          "type": "integer"
+        },
+        "modified_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "server_path": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Where it probably is on the server's disk"
+        },
+        "excerpt": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/line"
+          },
+          "description": "The file without its secrets"
+        },
+        "secrets": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/secret"
+          },
+          "description": "Which secrets the file holds, never their values"
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "text"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 600
+        }
+      }
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "line",
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "line": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 60
+        }
+      }
+    }
+  }
+}

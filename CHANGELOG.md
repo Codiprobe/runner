@@ -4,6 +4,15 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.3
+
+- `codiprobe scan surface` visits the front page of every HTTPS endpoint in the scope once and reports missing security headers,
+  cookie flags, redirects to HTTP and CORS that lets every website in. The result holds no page content and no cookie values.
+- It also asks for about 20 files and pages that should not be public, such as `/.env`, `/.git/config` and database dumps. For a file that
+  is there, the result has its place, size and settings. Secrets are removed on your machine first: only what is recognised as
+  harmless stays. `--skip-files` leaves this out.
+- `codiprobe daemon` runs both scans. `--modules quantum` keeps it to the key exchange.
+
 ## 0.1.0-rc.2
 
 - `codiprobe daemon` keeps running: it scans the scopes of the workspace at an interval, uploads the results and checks in every

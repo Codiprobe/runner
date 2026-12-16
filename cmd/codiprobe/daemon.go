@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/codiprobe/runner/link"
@@ -18,26 +19,29 @@ const (
 	maxEvery = 30 * 24 * time.Hour
 )
 
-// job is what the daemon remembers of one scope. Only in memory: after a restart it scans again.
+// job is what the daemon remembers of one module of one scope. Only in memory: after a restart it scans again.
 type job struct {
 	next    time.Time
 	pending []byte // a result that could not be uploaded yet
 }
 
 type daemonRun struct {
-	config *link.Config
-	every  time.Duration
-	scope  string // only this one, when set
-	opts   options
-	jobs   map[string]*job
-	out    io.Writer
+	config  *link.Config
+	every   time.Duration
+	scope   string // only this one, when set
+	modules []string
+	opts    options
+	jobs    map[string]*job
+	out     io.Writer
 }
 
 func daemon(ctx context.Context, args []string, out io.Writer) error {
 	d := &daemonRun{jobs: map[string]*job{}, out: out}
+	var list string
 	err := parse("daemon", args, out, func(fs *flag.FlagSet) {
 		fs.DurationVar(&d.every, "every", 24*time.Hour, "")
 		fs.StringVar(&d.scope, "scope", "", "")
+		fs.StringVar(&list, "modules", "quantum,surface", "")
 		d.opts.define(fs)
 	})
 	if err != nil {
@@ -45,6 +49,12 @@ func daemon(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if d.every < minEvery || d.every > maxEvery {
 		return errors.New("--every must be between 1h and 720h")
+	}
+	d.modules = strings.Split(list, ",")
+	for _, m := range d.modules {
+		if modules[m] == nil {
+			return fmt.Errorf("--modules: there is no module %q, only quantum and surface", m)
+		}
 	}
 	if d.config, err = linked(); err != nil {
 		return err
@@ -78,29 +88,31 @@ func (d *daemonRun) round(ctx context.Context, now time.Time) {
 	}
 	current := map[string]*job{}
 	for _, s := range scopes {
-		if ctx.Err() != nil {
-			return
-		}
-		j := d.jobs[s.ID]
-		if j == nil {
-			j = &job{}
-		}
-		current[s.ID] = j
-		if err := d.handle(ctx, s.ID, j, now); err != nil && ctx.Err() == nil {
-			d.log("Scope %s: %v", s.Name, err)
+		for _, m := range d.modules {
+			if ctx.Err() != nil {
+				return
+			}
+			key := m + " " + s.ID
+			j := d.jobs[key]
+			if j == nil {
+				j = &job{}
+			}
+			current[key] = j
+			if err := d.handle(ctx, m, s.ID, j, now); err != nil && ctx.Err() == nil {
+				d.log("Scope %s, %s: %v", s.Name, m, err)
+			}
 		}
 	}
 	d.jobs = current // forgets scopes that are gone
 }
 
-func (d *daemonRun) handle(ctx context.Context, id string, j *job, now time.Time) error {
+func (d *daemonRun) handle(ctx context.Context, module, id string, j *job, now time.Time) error {
 	if !now.Before(j.next) {
 		signed, err := d.config.Scope(ctx, id)
 		if err != nil {
 			return err
 		}
-		doc := linkedDoc(signed)
-		data, err := measure(ctx, signed.Scope, &doc, d.opts, d.out)
+		data, _, err := modules[module](ctx, signed.Scope, linkedDoc(signed), d.opts, d.out)
 		if err != nil {
 			return err
 		}
