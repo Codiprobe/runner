@@ -1,0 +1,378 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codiprobe scan result, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "endpoints",
+    "finished_at",
+    "mode",
+    "module",
+    "runner_version",
+    "schema_version",
+    "scope",
+    "started_at",
+    "trust"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\."
+    },
+    "module": {
+      "type": "string",
+      "enum": [
+        "quantum"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "linked",
+        "offline"
+      ]
+    },
+    "trust": {
+      "type": "string",
+      "enum": [
+        "reported",
+        "unverified"
+      ]
+    },
+    "runner_version": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "finished_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/endpoint"
+      }
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authorized_at",
+        "authorized_by",
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "authorized_by": {
+          "type": "string"
+        },
+        "authorized_at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string",
+          "description": "The workspace's scope, when the runner is linked"
+        },
+        "version": {
+          "type": "integer"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connections",
+        "host",
+        "issues",
+        "measured_at",
+        "port",
+        "protocol",
+        "status",
+        "verdict",
+        "verdict_reason"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "tls",
+            "ssh",
+            "smtp",
+            "imap",
+            "postgres",
+            "mysql"
+          ]
+        },
+        "server_name": {
+          "type": "string",
+          "description": "SNI sent"
+        },
+        "address": {
+          "type": "string",
+          "description": "The address that was measured; a name with several addresses gives one result per address"
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "connections": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "measured",
+            "unreachable",
+            "error"
+          ]
+        },
+        "error": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "protected",
+            "not_protected",
+            "unknown"
+          ],
+          "description": "Harvest now, decrypt later: key exchange only, for clients that support a post-quantum group"
+        },
+        "verdict_reason": {
+          "type": "string"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "encrypted": {
+          "type": "boolean",
+          "description": "false: the port speaks plaintext only"
+        },
+        "tls_versions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tls_groups_accepted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "preferred_group": {
+          "type": "string",
+          "description": "What the server picks when offered everything"
+        },
+        "group_selection": {
+          "type": "string",
+          "enum": [
+            "server",
+            "client"
+          ],
+          "description": "Whose order decides"
+        },
+        "negotiated_group": {
+          "type": "string",
+          "description": "What a current client ends up with"
+        },
+        "tls_groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        },
+        "ciphers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dh_bits": {
+          "type": "integer",
+          "description": "Smallest finite-field DH group seen"
+        },
+        "cert_key": {
+          "type": "string"
+        },
+        "cert_sig": {
+          "type": "string"
+        },
+        "cert_expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cert_name_match": {
+          "type": "boolean"
+        },
+        "cert_trusted": {
+          "type": "boolean",
+          "description": "By the CA store of the machine the runner is on"
+        },
+        "cert_chain": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/certificate"
+          }
+        },
+        "ssh_software": {
+          "type": "string"
+        },
+        "ssh_kex": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ssh_hostkeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ssh_macs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "vpn": {
+          "type": "string",
+          "enum": [
+            "classical",
+            "post_quantum"
+          ],
+          "description": "Declared in the scope, not measured"
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "post_quantum"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "post_quantum": {
+          "type": "boolean"
+        },
+        "tls13": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "rejected",
+            "error"
+          ]
+        },
+        "tls12": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "rejected",
+            "error"
+          ]
+        }
+      }
+    },
+    "certificate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer",
+        "key",
+        "not_after",
+        "not_before",
+        "sha256",
+        "signature",
+        "subject"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "not_before": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "not_after": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "severity"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "info"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ncsc_level": {
+          "type": "string",
+          "enum": [
+            "insufficient",
+            "to_be_phased_out"
+          ],
+          "description": "Level in the NCSC TLS guidelines 2025-05, where they rate it"
+        }
+      }
+    }
+  }
+}

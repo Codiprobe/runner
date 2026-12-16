@@ -1,0 +1,104 @@
+name: release
+
+# Each vX.Y.Z tag builds the binaries from this repository's source and attaches them, with SHA256SUMS, to a GitHub
+# release, and pushes the multi-arch image. GitHub attests both; the release has an SBOM. Notes come from CHANGELOG.md.
+# A tag with a suffix (v0.2.0-rc.1) is a pre-release: it never becomes releases/latest or :latest.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
+      - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: release/build.sh
+      # GitHub signs for this workflow and commit, so there is no key of ours to keep. SECURITY.md says how to check it.
+      - if: ${{ !github.event.repository.private }} # GitHub attests only public repositories on our plan
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codiprobe_*
+      - if: ${{ !github.event.repository.private }} # GitHub attests only public repositories on our plan
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codiprobe_*
+          sbom-path: dist/codiprobe.cdx.json
+      - name: Notes
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          awk -v v="## ${VERSION#v}" '$0 == v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section '## ${VERSION#v}'"; exit 1; }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          pre=()
+          [[ "$VERSION" == *-* ]] && pre=(--prerelease --latest=false)
+          gh release create "$VERSION" dist/* --title "$VERSION" --notes-file notes.md --verify-tag "${pre[@]}"
+
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: meta
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$repo:$VERSION"
+          [[ "$VERSION" == *-* ]] || tags="$tags,$repo:latest"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+      - run: docker logout # the machine's own Docker Hub login, which Hub refuses
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with: # Google's mirror of Docker Hub first
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: VERSION=${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - if: ${{ !github.event.repository.private }} # GitHub attests only public repositories on our plan
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.repo }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

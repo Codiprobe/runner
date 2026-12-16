@@ -1,0 +1,89 @@
+package result
+
+import (
+	"slices"
+	"testing"
+)
+
+// Appendix B of the NCSC TLS guidelines 2025-05 (verified 2026-12-16): every suite it lists, by level.
+// The list is not exhaustive: other suites are rated by their weakest algorithm (tables 2, 6, 8 and 9).
+var (
+	appendixGood = []string{
+		"TLS_AES_256_GCM_SHA384",
+		"TLS_CHACHA20_POLY1305_SHA256",
+	}
+	appendixSufficient = []string{
+		"TLS_AES_128_CCM_SHA256",
+		"TLS_AES_128_GCM_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_AES_128_CCM",
+		"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+		"TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+		"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+		"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+		"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+	}
+	appendixPhaseOut = []string{
+		"TLS_DHE_RSA_WITH_AES_128_CBC_SHA256",
+		"TLS_DHE_RSA_WITH_AES_128_CCM",
+		"TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+		"TLS_DHE_RSA_WITH_AES_256_CBC_SHA256",
+		"TLS_DHE_RSA_WITH_AES_256_CCM",
+		"TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+		"TLS_DHE_RSA_WITH_ARIA_128_CBC_SHA256",
+		"TLS_DHE_RSA_WITH_ARIA_128_GCM_SHA256",
+		"TLS_DHE_RSA_WITH_ARIA_256_CBC_SHA384",
+		"TLS_DHE_RSA_WITH_ARIA_256_GCM_SHA384",
+		"TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+		"TLS_DHE_RSA_WITH_CAMELLIA_128_GCM_SHA256",
+		"TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256",
+		"TLS_DHE_RSA_WITH_CAMELLIA_256_GCM_SHA384",
+		"TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384",
+		"TLS_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_ARIA_256_CBC_SHA384",
+		"TLS_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384",
+		"TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_CBC_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_CAMELLIA_128_GCM_SHA256",
+		"TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384",
+		"TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_GCM_SHA384",
+		"TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+		"TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+		"TLS_ECDHE_RSA_WITH_ARIA_128_CBC_SHA256",
+		"TLS_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256",
+		"TLS_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384",
+		"TLS_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384",
+		"TLS_ECDHE_RSA_WITH_CAMELLIA_128_CBC_SHA256",
+		"TLS_ECDHE_RSA_WITH_CAMELLIA_128_GCM_SHA256",
+		"TLS_ECDHE_RSA_WITH_CAMELLIA_256_CBC_SHA384",
+		"TLS_ECDHE_RSA_WITH_CAMELLIA_256_GCM_SHA384",
+	}
+)
+
+func TestNCSCLevelMatchesAppendix(t *testing.T) {
+	for _, l := range []struct {
+		suites []string
+		want   string
+	}{{appendixGood, ""}, {appendixSufficient, ""}, {appendixPhaseOut, PhaseOut}} {
+		for _, s := range l.suites {
+			if _, _, got := weakness(s); got != l.want {
+				t.Errorf("%s: level %q, want %q", s, got, l.want)
+			}
+		}
+	}
+	for _, s := range []string{
+		"TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", "TLS_RSA_WITH_AES_128_GCM_SHA256", "TLS_AES_128_CCM_8_SHA256", "TLS_AES_128_CCM_8",
+		"TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8", "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", "TLS_ECDH_RSA_WITH_AES_128_GCM_SHA256", "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256",
+		"TLS_DH_anon_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_NULL_SHA256",
+	} {
+		if slices.Contains(slices.Concat(appendixGood, appendixSufficient, appendixPhaseOut), s) {
+			t.Fatalf("%s is in the appendix", s)
+		}
+		if _, _, got := weakness(s); got != Insufficient {
+			t.Errorf("%s: level %q, want %q", s, got, Insufficient)
+		}
+	}
+}

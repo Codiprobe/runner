@@ -1,0 +1,93 @@
+# codiprobe
+
+The Codiprobe runner measures which of your TLS and SSH endpoints use post-quantum key exchange, inside and outside
+your network. Traffic that is recorded today over a classical key exchange can be decrypted later, once large quantum
+computers exist ("harvest now, decrypt later").
+
+Licence: Apache-2.0 ([LICENSE](./LICENSE)). It is open source so you can read exactly what runs on your network.
+
+## Install
+
+- **Binary:** from the [latest release](https://github.com/codiprobe/runner/releases/latest), for Linux, macOS and Windows.
+- **Docker:** `ghcr.io/codiprobe/runner`.
+- **From source**, with the Go version in `go.mod`: `go build ./cmd/codiprobe`.
+
+How to check a download, and how to report a vulnerability: [SECURITY.md](./SECURITY.md).
+
+## Run
+
+Linked to a Codiprobe workspace:
+
+```sh
+codiprobe login --url https://YOUR-DASHBOARD  # once; a person approves it in the dashboard
+codiprobe scan quantum                        # scans a scope of the workspace and uploads the result
+```
+
+- `login` makes a key for this machine, stored in `codiprobe/runner.json` in your config directory (or
+  `$CODIPROBE_CONFIG`), readable only by you. It signs every request with it. Compare the key that `login` shows with the
+  one in the dashboard.
+- The runner scans only a scope that the control plane signed for it, less than an hour ago.
+- A host marked internal is refused when it turns out to have a public address.
+- **It uploads `result.json` and nothing else:** the endpoints and what was measured on them. Add `--out DIR` to keep a copy.
+
+Without a workspace:
+
+```sh
+codiprobe scan quantum --offline --scope scope.yaml --out report/
+codiprobe upload report/result.json           # optional, later, from a linked machine
+```
+
+Writes `result.json`, `report.md` and `report.html`. The report is local and unsigned, and says so. `--public-only` refuses
+private addresses and `--deny` an address or CIDR range.
+
+The [scope file](./scope.example.yaml) lists the only hosts and ports the runner connects to. No ranges, no wildcards,
+no discovery. An unknown key is an error.
+
+## What it measures
+
+| Protocol | Measured |
+|---|---|
+| TLS, and STARTTLS for SMTP, IMAP, PostgreSQL, MySQL | Every key exchange group offered alone, the server's preference, what a current client gets, versions, ciphers, the certificate chain |
+| SSH | Offered key exchange, host key types, ciphers and MACs |
+
+## The verdict
+
+| Verdict | Meaning at the time of the measurement |
+|---|---|
+| `protected` | A client with post-quantum support gets a post-quantum hybrid key exchange (ML-KEM; for SSH also sntrup761) |
+| `not_protected` | It gets a classical one, or the port has no encryption |
+| `unknown` | No clear answer. The runner never turns a timeout into a verdict |
+
+The verdict covers the key exchange only. Clients without post-quantum support still get a classical key exchange where
+the server allows it; the report mentions that. Signatures and certificates are a separate, later migration.
+
+Issues next to the verdict carry the level from the Dutch NCSC's TLS guidelines, version 2025-05, where those rate the
+setting: `insufficient` or `to_be_phased_out`.
+
+A name with several addresses gives one result per address, because the servers behind it can differ.
+
+The runner can't see a VPN around a port. If a target is reachable only through one, say so with `vpn: classical` or
+`vpn: post_quantum`. That lowers the severity of "no encryption" and is shown as declared; it never changes the verdict.
+
+## What it does to a server
+
+- It never logs in and sends no credentials. Most connections stop after the server's first answer.
+- About 15 to 80 connections per address of a TLS endpoint, at 5 per second by default, and one per SSH endpoint.
+- The server's log shows unfinished handshakes. MySQL counts interrupted connections (`max_connect_errors`); six scans in
+  a row did not block the client on MySQL 8.4 *(tested 2026-12-16)*. MariaDB is not tested.
+
+## Limits
+
+- IPv6 addresses show as unreachable when the machine has no IPv6.
+- Cipher order and the hashes of TLS 1.2 signatures are not measured.
+- One certificate per endpoint; a server with both an RSA and an ECDSA certificate shows one.
+- SSH algorithms are read from the server's offer; no SSH key exchange is completed. Host key sizes are not measured.
+- Ciphers are listed for TLS 1.3 and for the newest older version.
+- `cert_trusted` depends on the CA store of the machine the runner is on.
+
+The JSON format is described in [schema/result-v1.schema.json](./schema/result-v1.schema.json).
+
+## How we check it
+
+[testmatrix/](./testmatrix/) runs nginx, OpenSSL, OpenSSH, Postfix, PostgreSQL and MySQL with and without ML-KEM, and
+compares every answer with OpenSSL's and OpenSSH's own clients: `testmatrix/run.sh` (needs only Docker).

@@ -1,0 +1,17 @@
+# The only hosts and ports the runner may touch. Scan only what you have authority over.
+version: 1
+name: example
+authorized_by: Jane Doe, Example B.V.
+authorized_at: 2026-12-16
+rate:
+  connections_per_second: 5 # for the whole scan; 1 to 50
+targets:
+  - host: www.example.com
+    ports: [443]
+  - host: mail.example.com
+    ports: [25, 587, 465] # 25 and 587: STARTTLS
+  - host: 10.0.0.5 # one address or name; no ranges
+    server_name: db.example.internal # the name to ask for (SNI)
+    internal: true # refuse to connect if this turns out to have a public address
+    vpn: classical # only reachable through a VPN: classical or post_quantum (for example WireGuard with a preshared key)
+    ports: [22, 5432, {port: 8443, protocol: tls}] # tls, ssh, smtp, imap, postgres, mysql

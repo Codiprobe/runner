@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codiprobe Quantum: {{.Scope.Name}}</title>
+<style>
+:root { color-scheme: light dark; --page: #eef4fb; --card: #fff; --text: #1f1f1f; --heading: #0b1530; --line: #dde6f1; --ok: #10633a; --bad: #b42318; --unknown: #7f4500; }
+@media (prefers-color-scheme: dark) { :root { --page: #0b1530; --card: #13204a; --text: #dbe4f3; --heading: #fff; --line: #33457a; --ok: #6ee7b7; --bad: #fca5a5; --unknown: #fcd34d; } }
+body { font: 16px/1.5 Inter, system-ui, sans-serif; max-width: 70rem; margin: 2rem auto; padding: 0 1rem; background: var(--page); color: var(--text); }
+h1, h2 { color: var(--heading); letter-spacing: -.02em; } h1 { display: flex; align-items: center; gap: .75rem; } h1 svg { flex: none; }
+.note, .scroll { background: var(--card); border-radius: 10px; } .scroll { border: 1px solid var(--line); }
+.note { border: 1px solid var(--line); border-left: 4px solid var(--bad); padding: .75rem 1rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .4rem .6rem; border-bottom: 1px solid var(--line); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+dt { font-weight: 600; } dd { margin: 0; overflow-wrap: anywhere; }
+.protected { color: var(--ok); font-weight: 600; } .not_protected { color: var(--bad); font-weight: 600; }
+.unknown { color: var(--unknown); font-weight: 600; }
+details { border-bottom: 1px solid var(--line); padding: .6rem 0; } summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<h1><svg width="45" height="40" viewBox="-240 -214.5 480 429" aria-hidden="true"><path fill="#4DACE9" d="M233.25,-25A50,50 0 0 1 233.25,25L138.28,189.5A50,50 0 0 1 94.97,214.5L-94.97,214.5A50,50 0 0 1 -138.28,189.5L-233.25,25A50,50 0 0 1 -233.25,-25L-138.28,-189.5A50,50 0 0 1 -94.97,-214.5L94.97,-214.5A50,50 0 0 1 138.28,-189.5Z"/><path fill="#FFFFFF" fill-rule="evenodd" d="M170.32,-18A36,36 0 0 1 170.32,18L100.75,138.5A36,36 0 0 1 69.57,156.5L-69.57,156.5A36,36 0 0 1 -100.75,138.5L-170.32,18A36,36 0 0 1 -170.32,-18L-100.75,-138.5A36,36 0 0 1 -69.57,-156.5L69.57,-156.5A36,36 0 0 1 100.75,-138.5ZM111.44,-10A20,20 0 0 1 111.44,10L64.38,91.51A20,20 0 0 1 47.06,101.51L-47.06,101.51A20,20 0 0 1 -64.38,91.51L-111.44,10A20,20 0 0 1 -111.44,-10L-64.38,-91.51A20,20 0 0 1 -47.06,-101.51L47.06,-101.51A20,20 0 0 1 64.38,-91.51Z"/><rect x="50.8" y="-23.5" width="160" height="47" fill="#4DACE9"/><g stroke="#FFFFFF" fill="none" stroke-linecap="round"><circle cx="-9" cy="-9" r="48" stroke-width="21"/><path d="M29 29L51 51" stroke-width="25"/></g><circle cx="-9" cy="-9" r="14" fill="#FFFFFF"/></svg> Codiprobe Quantum: {{.Scope.Name}}</h1>
+<p class="note">{{if eq .Mode "linked"}}<strong>Local copy.</strong> Measured by a runner linked to a workspace. Not signed.{{else}}<strong>Unverified local report.</strong> Measured by a runner that is not linked to a workspace. Not signed.{{end}}</p>
+<dl>
+<dt>Measured</dt><dd>{{date .StartedAt}} to {{date .FinishedAt}}</dd>
+<dt>Runner</dt><dd>{{.RunnerVersion}}</dd>
+<dt>Authorized by</dt><dd>{{.Scope.AuthorizedBy}}, {{.Scope.AuthorizedAt}}</dd>
+<dt>Protected</dt><dd>{{.Protected}}</dd>
+<dt>Not protected</dt><dd>{{.NotProtected}}</dd>
+<dt>Unknown</dt><dd>{{.Unknown}}</dd>
+</dl>
+<p>“Protected” is about “harvest now, decrypt later”: at the time of the measurement, a client with post-quantum support
+got a post-quantum hybrid key exchange. It says nothing about clients without that support, or about anything else on the host.</p>
+<p>“NCSC” refers to the levels in the Dutch NCSC’s TLS guidelines, version 2025-05.</p>
+<div class="scroll"><table>
+<thead><tr><th>Endpoint</th><th>Protocol</th><th>Verdict</th><th>Why</th><th>Issues</th></tr></thead>
+<tbody>
+{{range .Endpoints}}<tr><td>{{addr .}}</td><td>{{.Protocol}}</td><td class="{{.Verdict}}">{{verdict .Verdict}}</td><td>{{.VerdictReason}}</td><td>{{len .Issues}}</td></tr>
+{{end}}</tbody>
+</table></div>
+<h2>Details</h2>
+{{range .Endpoints}}<details>
+<summary>{{addr .}} ({{.Protocol}}): <span class="{{.Verdict}}">{{verdict .Verdict}}</span></summary>
+<dl>
+{{if .Address}}<dt>Address</dt><dd>{{.Address}}, {{.Connections}} connections, {{date .MeasuredAt}}</dd>{{end}}
+{{if .Error}}<dt>Note</dt><dd>{{.Error}}</dd>{{end}}
+{{if .TLSVersions}}<dt>Versions</dt><dd>{{join .TLSVersions}}</dd>
+<dt>Key exchange accepted</dt><dd>{{join .TLSGroupsAccepted}}</dd>
+<dt>A current client gets</dt><dd>{{or .NegotiatedGroup "not measured"}}{{if .GroupSelection}} (the {{.GroupSelection}}’s order decides){{end}}</dd>
+<dt>Ciphers</dt><dd>{{join .Ciphers}}</dd>{{end}}
+{{if .CertKey}}<dt>Certificate</dt><dd>{{.CertKey}}, signed with {{.CertSig}}, expires {{day .CertExpiresAt}}</dd>{{end}}
+{{if .SSHKex}}<dt>Software</dt><dd>{{.SSHSoftware}}</dd>
+<dt>Key exchange offered</dt><dd>{{join .SSHKex}}</dd>
+<dt>Host keys</dt><dd>{{join .SSHHostkeys}}</dd>{{end}}
+{{range .Issues}}<dt>{{.Severity}}</dt><dd>{{.Message}}{{if .NCSCLevel}} NCSC: {{level .NCSCLevel}}.{{end}}</dd>
+{{end}}</dl>
+</details>
+{{end}}</body>
+</html>

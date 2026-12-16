@@ -1,0 +1,39 @@
+# Codiprobe Quantum: {{md .Scope.Name}}
+
+{{if eq .Mode "linked"}}**Local copy.** Measured by a runner linked to a workspace. Not signed.{{else}}**Unverified local report.** Measured by a runner that is not linked to a workspace. Not signed.{{end}}
+
+| | |
+|---|---|
+| Measured | {{date .StartedAt}} to {{date .FinishedAt}} |
+| Runner | {{md .RunnerVersion}} |
+| Scope | {{md .Scope.Name}}, authorized by {{md .Scope.AuthorizedBy}} on {{md .Scope.AuthorizedAt}} |
+| Protected against "harvest now, decrypt later" | {{.Protected}} |
+| Not protected | {{.NotProtected}} |
+| Unknown | {{.Unknown}} |
+
+"Protected" means: at the time of the measurement, a client with post-quantum support got a post-quantum hybrid key
+exchange. It says nothing about clients without that support, or about anything else on the host.
+
+"NCSC" refers to the levels in the Dutch NCSC's TLS guidelines, version 2025-05.
+
+| Endpoint | Protocol | Verdict | Why | Issues |
+|---|---|---|---|---|
+{{range .Endpoints}}| {{md (addr .)}} | {{.Protocol}} | {{verdict .Verdict}} | {{md .VerdictReason}} | {{len .Issues}} |
+{{end}}
+{{- range .Endpoints}}
+## {{md (addr .)}} ({{.Protocol}})
+
+**{{verdict .Verdict}}.** {{md .VerdictReason}}
+
+{{if .Address}}- Measured: {{.Address}}, {{.Connections}} connections, {{date .MeasuredAt}}
+{{end}}{{if .Error}}- Note: {{md .Error}}
+{{end}}{{if .TLSVersions}}- Versions: {{join .TLSVersions}}
+- Key exchange accepted: {{join .TLSGroupsAccepted}}
+- A current client gets: {{or .NegotiatedGroup "not measured"}}{{if .GroupSelection}} (the {{.GroupSelection}}'s order decides){{end}}
+- Ciphers: {{join .Ciphers}}
+{{end}}{{if .CertKey}}- Certificate: {{md .CertKey}}, signed with {{md .CertSig}}, expires {{day .CertExpiresAt}}
+{{end}}{{if .SSHKex}}- Software: {{md .SSHSoftware}}
+- Key exchange offered: {{md (join .SSHKex)}}
+- Host keys: {{md (join .SSHHostkeys)}}
+{{end}}{{range .Issues}}- **{{.Severity}}:** {{md .Message}}{{if .NCSCLevel}} NCSC: {{level .NCSCLevel}}.{{end}}
+{{end}}{{end}}
