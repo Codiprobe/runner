@@ -24,6 +24,7 @@ func TestDaemonRounds(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 
+	var log strings.Builder
 	public, private, _ := ed25519.GenerateKey(nil)
 	beats, signed, uploads, status, scopes := 0, 0, 0, http.StatusCreated, `[{"id":"scp_1","name":"a","version":1}]`
 	mux := http.NewServeMux()
@@ -61,7 +62,7 @@ func TestDaemonRounds(t *testing.T) {
 	defer srv.Close()
 
 	d := &daemonRun{config: &link.Config{URL: srv.URL, RunnerID: "run_1", ServerKey: public, Seed: make([]byte, ed25519.SeedSize)},
-		every: 2 * time.Hour, modules: []string{"quantum"}, opts: options{timeout: time.Second}, jobs: map[string]*job{}, out: io.Discard}
+		every: 2 * time.Hour, modules: []string{"quantum"}, opts: options{timeout: time.Second}, jobs: map[string]*job{}, out: &log}
 	start := time.Now()
 	for i, step := range []struct {
 		after                  time.Duration
@@ -78,6 +79,10 @@ func TestDaemonRounds(t *testing.T) {
 		if signed != step.scans || uploads != step.uploads || beats != i+1 {
 			t.Fatalf("round %d: %d scans, %d uploads, %d heartbeats", i, signed, uploads, beats)
 		}
+	}
+	// One line per scan with totals; never a host (the scope's host is 127.0.0.1).
+	if out := log.String(); strings.Contains(out, "127.0.0.1") || !strings.Contains(out, "Scanned a, quantum: 1 endpoints: 1 unknown; ") {
+		t.Errorf("daemon log:\n%s", out)
 	}
 	scopes = `[]`
 	d.round(context.Background(), start.Add(4*time.Hour))

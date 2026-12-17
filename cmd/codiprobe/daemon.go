@@ -1,12 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,10 +116,12 @@ func (d *daemonRun) handle(ctx context.Context, module, id string, j *job, now t
 		if err != nil {
 			return err
 		}
-		data, _, err := modules[module](ctx, signed.Scope, linkedDoc(signed), d.opts, d.out)
+		// No line per host: a daemon's log often goes to a shared log store, and the results are in the dashboard.
+		data, _, err := modules[module](ctx, signed.Scope, linkedDoc(signed), d.opts, io.Discard)
 		if err != nil {
 			return err
 		}
+		d.log("Scanned %s, %s: %s", signed.Scope.Name, module, summary(data))
 		j.next, j.pending = now.Add(d.every), data
 	}
 	if j.pending == nil {
@@ -132,6 +138,45 @@ func (d *daemonRun) handle(ctx context.Context, module, id string, j *job, now t
 	j.pending = nil
 	d.log("Uploaded: %s", url)
 	return nil
+}
+
+// summary counts what a result holds, without naming a host: "24 endpoints: 22 protected, 2 unknown; 3 issues".
+func summary(data []byte) string {
+	var doc struct {
+		Endpoints []struct {
+			Verdict string `json:"verdict"`
+			Status  string `json:"status"`
+			Issues  []any  `json:"issues"`
+		} `json:"endpoints"`
+		Ports []struct {
+			Open []int `json:"open"`
+		} `json:"ports"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return "no summary"
+	}
+	counts, issues := map[string]int{}, 0
+	for _, e := range doc.Endpoints {
+		counts[cmp.Or(e.Verdict, e.Status)]++
+		issues += len(e.Issues)
+	}
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
+	}
+	out := fmt.Sprintf("%d endpoints", len(doc.Endpoints))
+	if len(parts) > 0 {
+		out += ": " + strings.Join(parts, ", ")
+	}
+	out += fmt.Sprintf("; %d issues", issues)
+	if doc.Ports != nil {
+		open := 0
+		for _, p := range doc.Ports {
+			open += len(p.Open)
+		}
+		out += fmt.Sprintf("; %d hosts port-checked, %d unlisted ports open", len(doc.Ports), open)
+	}
+	return out
 }
 
 func (d *daemonRun) log(format string, args ...any) {

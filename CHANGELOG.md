@@ -4,6 +4,12 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.5
+
+- `codiprobe daemon` no longer logs a line per host. It logs one line per scan with totals, such as
+  `Scanned office, quantum: 24 endpoints: 22 protected, 2 unknown; 3 issues`. A daemon's log often ends up in a shared log store;
+  the details are in the dashboard. `scan quantum` and `scan surface` still show every host.
+
 ## 0.1.0-rc.4
 
 - A scope with `check_ports: common` lets `codiprobe scan surface` try a TCP connect to about 40 common ports of every host in it, such
