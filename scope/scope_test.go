@@ -160,3 +160,43 @@ func TestParseJSON(t *testing.T) {
 		t.Errorf("%+v", e)
 	}
 }
+
+func TestCheckPorts(t *testing.T) {
+	s, err := Parse([]byte(head + "check_ports: common\ntargets:\n  - {host: www.example.com, ports: [443, 22]}\n  - {host: db.example.com, internal: true, ports: [5432]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Endpoints()) != 3 {
+		t.Fatalf("the quantum scan must not see the port checks: %v", s.Endpoints())
+	}
+	checks := s.PortChecks()
+	if len(checks) != 2*len(CommonPorts)-3 {
+		t.Fatalf("%d checks", len(checks))
+	}
+	for _, e := range checks {
+		if e.Protocol != Connect || e.Host == "www.example.com" && (e.Port == 443 || e.Port == 22) || e.Host == "db.example.com" && (e.Port == 5432 || !e.Internal) {
+			t.Fatalf("%+v", e)
+		}
+	}
+	g := NewGuard(s)
+	if _, err := g.Addresses(context.Background(), Endpoint{Host: "www.example.com", Port: 6379}); errors.Is(err, ErrOutOfScope) {
+		t.Fatal("a port check is not allowed")
+	}
+	if _, err := g.Addresses(context.Background(), Endpoint{Host: "www.example.com", Port: 6380}); !errors.Is(err, ErrOutOfScope) {
+		t.Fatal("a port outside the common list is allowed")
+	}
+	if got := s.Listed()["www.example.com"]; len(got) != 2 || got[0] != 22 {
+		t.Fatal(got)
+	}
+
+	if _, err := Parse([]byte(head + "check_ports: all\ntargets:\n  - {host: www.example.com, ports: [443]}\n")); err == nil {
+		t.Fatal("check_ports: all is accepted")
+	}
+	if _, err := Parse([]byte(head + "targets:\n  - {host: www.example.com, ports: [{port: 443, protocol: connect}]}\n")); err == nil {
+		t.Fatal("protocol connect is accepted in a scope file")
+	}
+	off, _ := Parse([]byte(head + "targets:\n  - {host: www.example.com, ports: [443]}\n"))
+	if off.PortChecks() != nil {
+		t.Fatal("port checks without check_ports")
+	}
+}

@@ -65,7 +65,8 @@ Writes `result.json`, `report.md` and `report.html`. The report is local and uns
 private addresses and `--deny` an address or CIDR range.
 
 The [scope file](./scope.example.yaml) lists the only hosts and ports the runner connects to. No ranges, no wildcards,
-no discovery. An unknown key is an error.
+no discovery. An unknown key is an error. The one exception you choose yourself: `check_ports: common` lets `scan surface` try a
+TCP connect to about 40 common ports of the listed hosts, to find ports that are open but not listed. It sends nothing over them.
 
 ## What it measures
 

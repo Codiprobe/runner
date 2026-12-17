@@ -30,7 +30,14 @@ const (
 	IMAP     = "imap"
 	Postgres = "postgres"
 	MySQL    = "mysql"
+	// Connect only opens and closes a TCP connection. Never in a scope file: check_ports adds these endpoints.
+	Connect = "connect"
 )
+
+// CommonPorts are the ports check_ports tries: remote access, databases, caches, container and cluster APIs, admin panels,
+// mail and web. Chosen for what is often open by mistake, not to be complete.
+var CommonPorts = []int{21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 465, 587, 993, 995, 1433, 1521, 2375, 2376, 3000,
+	3306, 3389, 5432, 5601, 5900, 5984, 6379, 6443, 8000, 8080, 8443, 9000, 9090, 9200, 9300, 10250, 11211, 27017}
 
 var defaultProtocol = map[int]string{22: SSH, 25: SMTP, 587: SMTP, 143: IMAP, 3306: MySQL, 5432: Postgres}
 
@@ -47,6 +54,9 @@ type Scope struct {
 	AuthorizedAt string   `yaml:"authorized_at"`
 	Rate         Rate     `yaml:"rate"`
 	Targets      []Target `yaml:"targets"`
+	// CheckPorts "common": `scan surface` also tries a TCP connect to CommonPorts on every host, to find ports that are open
+	// but not listed. It sends nothing over those connections.
+	CheckPorts string `yaml:"check_ports"`
 
 	SHA256 string `yaml:"-"` // of the file as read
 }
@@ -142,6 +152,9 @@ func (s *Scope) validate() error {
 	if r := s.Rate.ConnectionsPerSecond; r < 1 || r > maxRate {
 		return fmt.Errorf("scope: connections_per_second must be 1 to %d, got %d", maxRate, r)
 	}
+	if s.CheckPorts != "" && s.CheckPorts != "common" {
+		return fmt.Errorf("scope: check_ports must be common or left out, got %q", s.CheckPorts)
+	}
 	seen := map[string]bool{}
 	for i := range s.Targets {
 		t := &s.Targets[i]
@@ -209,6 +222,54 @@ func checkHost(h string) error {
 	return nil
 }
 
+// PortChecks lists the extra endpoints of check_ports: per host, every common port the scope does not list for it. A host
+// that one target marks internal is internal for these too.
+func (s *Scope) PortChecks() []Endpoint {
+	if s.CheckPorts == "" {
+		return nil
+	}
+	listed := map[string]map[int]bool{}
+	first := map[string]Endpoint{}
+	var hosts []string
+	for _, e := range s.Endpoints() {
+		if listed[e.Host] == nil {
+			listed[e.Host] = map[int]bool{}
+			hosts = append(hosts, e.Host)
+			first[e.Host] = Endpoint{Host: e.Host, Protocol: Connect, VPN: e.VPN}
+		}
+		listed[e.Host][e.Port] = true
+		if f := first[e.Host]; e.Internal && !f.Internal {
+			f.Internal = true
+			first[e.Host] = f
+		}
+	}
+	var out []Endpoint
+	for _, h := range hosts {
+		for _, p := range CommonPorts {
+			if !listed[h][p] {
+				e := first[h]
+				e.Port = p
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// Listed returns the ports the scope lists for each host, sorted.
+func (s *Scope) Listed() map[string][]int {
+	out := map[string][]int{}
+	for _, e := range s.Endpoints() {
+		if !slices.Contains(out[e.Host], e.Port) {
+			out[e.Host] = append(out[e.Host], e.Port)
+		}
+	}
+	for h := range out {
+		slices.Sort(out[h])
+	}
+	return out
+}
+
 // Endpoints lists every host:port in the scope, in file order.
 func (s *Scope) Endpoints() []Endpoint {
 	var out []Endpoint
@@ -253,7 +314,7 @@ func NewGuard(s *Scope) *Guard {
 		resolved: map[string][]netip.Addr{},
 		opened:   map[string]int{},
 	}
-	for _, e := range s.Endpoints() {
+	for _, e := range append(s.Endpoints(), s.PortChecks()...) {
 		g.allowed[e.String()] = true
 	}
 	return g

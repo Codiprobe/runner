@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/codiprobe/runner/link"
+	"github.com/codiprobe/runner/ports"
 	"github.com/codiprobe/runner/probe"
 	"github.com/codiprobe/runner/report"
 	"github.com/codiprobe/runner/result"
@@ -276,7 +277,8 @@ func quantum(ctx context.Context, s *scope.Scope, doc result.Scan, o options, ou
 func surface(ctx context.Context, s *scope.Scope, head result.Scan, o options, out io.Writer) ([]byte, map[string][]byte, error) {
 	begin(&head, "surface", result.WebSchemaVersion, s)
 	doc := result.WebScan{Scan: head, Endpoints: []result.Web{}}
-	c := &web.Checker{Guard: o.guard(s), Timeout: o.timeout, Version: version, SkipFiles: o.skipFiles}
+	guard := o.guard(s)
+	c := &web.Checker{Guard: guard, Timeout: o.timeout, Version: version, SkipFiles: o.skipFiles}
 	endpoints := slices.DeleteFunc(s.Endpoints(), func(ep scope.Endpoint) bool { return !web.Applies(ep) })
 	for i, ep := range endpoints {
 		for _, r := range c.Check(ctx, ep) {
@@ -285,6 +287,16 @@ func surface(ctx context.Context, s *scope.Scope, head result.Scan, o options, o
 		}
 		if ctx.Err() != nil {
 			return nil, nil, errInterrupted
+		}
+	}
+	if s.CheckPorts != "" {
+		fmt.Fprintf(out, "Checking %d common ports that the scope does not list\n", len(s.PortChecks()))
+		doc.Ports = (&ports.Checker{Guard: guard, Timeout: o.timeout}).Check(ctx, s)
+		if ctx.Err() != nil {
+			return nil, nil, errInterrupted
+		}
+		for _, p := range doc.Ports {
+			fmt.Fprintf(out, "%s %s: %s, %d open\n", p.Host, p.Address, p.Status, len(p.Open))
 		}
 	}
 	doc.FinishedAt = time.Now().UTC().Truncate(time.Second)

@@ -12,3 +12,15 @@ HTTPS endpoint, and requests for files that should not be public. "No issues" me
 - **{{.Severity}}:** {{md .Message}}{{else}}{{if eq .Status "measured"}}
 No issues.{{end}}{{end}}
 {{end}}
+{{- if .Ports}}
+## Ports
+
+The scope asked to try a TCP connection to {{len (index .Ports 0).Checked}} common ports on each host that it does not list. Nothing was sent over
+those connections. A port that did not answer may still be open to others.
+{{range .Ports}}
+### {{md .Host}}{{if .Address}} ({{md .Address}}){{end}}
+
+{{if eq .Status "measured"}}{{if .Open}}Open but not in the scope: {{range $i, $p := .Open}}{{if $i}}, {{end}}{{$p}}{{end}}.{{else}}None of the other common ports accepted a connection.{{end}}{{else}}Not every port was tried: {{md .Error}}{{end}}
+{{range .Issues}}
+- **{{.Severity}}:** {{md .Message}}{{end}}
+{{end}}{{end}}

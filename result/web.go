@@ -3,12 +3,27 @@ package result
 import "time"
 
 // WebSchemaVersion is the version of schema/surface-v1.schema.json.
-const WebSchemaVersion = "1.0"
+const WebSchemaVersion = "1.1"
 
 // WebScan is the document of `scan surface`: the same head as Scan, with other endpoints.
 type WebScan struct {
 	Scan
 	Endpoints []Web `json:"endpoints"` // hides Scan.Endpoints, also in the JSON
+	// Ports: only when the scope has check_ports.
+	Ports []Ports `json:"ports,omitempty"`
+}
+
+// Ports is what a TCP connect to the common ports found on one address of a host. Nothing is sent over the connections.
+type Ports struct {
+	Host       string    `json:"host"`
+	Address    string    `json:"address,omitempty"`
+	MeasuredAt time.Time `json:"measured_at"`
+	Status     string    `json:"status"` // measured or error; error: not every port was tried
+	Error      string    `json:"error,omitempty"`
+	Listed     []int     `json:"listed"`  // in the scope for this host
+	Checked    []int     `json:"checked"` // the common ports that are not listed
+	Open       []int     `json:"open"`    // of Checked
+	Issues     []Issue   `json:"issues"`
 }
 
 // NotHTTP is the status of a TLS port that speaks something else than HTTP.

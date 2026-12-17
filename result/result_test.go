@@ -78,7 +78,8 @@ func TestSchemaMatchesCode(t *testing.T) {
 
 func TestSurfaceSchemaMatchesCode(t *testing.T) {
 	check := schemaCheck(t, "surface-v1")
-	check("", reflect.TypeFor[Scan]())
+	check("", reflect.TypeFor[Scan](), reflect.TypeFor[WebScan]())
+	check("ports", reflect.TypeFor[Ports]())
 	check("scope", reflect.TypeFor[Scope]())
 	check("web", reflect.TypeFor[Web]())
 	check("cookie", reflect.TypeFor[Cookie]())
@@ -88,7 +89,7 @@ func TestSurfaceSchemaMatchesCode(t *testing.T) {
 	check("issue", reflect.TypeFor[Issue]())
 }
 
-func schemaCheck(t *testing.T, name string) func(string, reflect.Type) {
+func schemaCheck(t *testing.T, name string) func(string, ...reflect.Type) {
 	t.Helper()
 	data, err := os.ReadFile("../schema/" + name + ".schema.json")
 	if err != nil {
@@ -105,13 +106,22 @@ func schemaCheck(t *testing.T, name string) func(string, reflect.Type) {
 	if err := json.Unmarshal(data, &schema); err != nil {
 		t.Fatal(err)
 	}
-	return func(name string, typ reflect.Type) {
+	// Several types for one object: their fields together (an embedded struct is listed on its own).
+	return func(name string, types ...reflect.Type) {
 		o := schema.object
 		if name != "" {
 			o = schema.Defs[name]
 		}
 		var all, required []string
-		for f := range typ.Fields() {
+		for f := range func(yield func(reflect.StructField) bool) {
+			for _, typ := range types {
+				for f := range typ.Fields() {
+					if !f.Anonymous && !yield(f) {
+						return
+					}
+				}
+			}
+		} {
 			field, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
 			all = append(all, field)
 			if opts != "omitempty" {
@@ -127,6 +137,7 @@ func schemaCheck(t *testing.T, name string) func(string, reflect.Type) {
 			}
 		}
 		slices.Sort(required)
+		required = slices.Compact(required)
 		slices.Sort(o.Required)
 		if !slices.Equal(required, o.Required) {
 			t.Errorf("%s required: code %v, schema %v", name, required, o.Required)

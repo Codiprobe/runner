@@ -4,6 +4,14 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.4
+
+- A scope with `check_ports: common` lets `codiprobe scan surface` try a TCP connect to about 40 common ports of every host in it, such
+  as databases, remote desktop and admin panels. A port that is open but not listed is an issue: high for databases, remote access
+  and container APIs; one level lower on a private address or an internal host. Nothing is sent over those connections, the rate
+  limit and `--public-only`/`--deny` still apply, and at most 3 seconds are spent waiting per port.
+- The surface result is schema version 1.1: a `ports` list per host. The Markdown report has a Ports section.
+
 ## 0.1.0-rc.3
 
 - `codiprobe scan surface` visits the front page of every HTTPS endpoint in the scope once and reports missing security headers,
