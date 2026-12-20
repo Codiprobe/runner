@@ -3,8 +3,10 @@ package ports
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -119,3 +121,52 @@ func netipFrom(ip net.IP) (netip.Addr, bool) {
 	a, ok := netip.AddrFromSlice(ip)
 	return a.Unmap(), ok
 }
+
+// serve answers every request on a local port with h.
+func serve(t *testing.T, h http.HandlerFunc) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestAPlainHTTPPortThatOnlyRedirectsIsNoIssue(t *testing.T) {
+	toHTTPS := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+r.Host+r.URL.Path, http.StatusPermanentRedirect)
+	})
+	toHTTP := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.test/", http.StatusFound)
+	})
+	page := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello")) })
+	silent := listen(t, 1)[0]
+	defer func(old []int, oldHTTP map[int]bool) { scope.CommonPorts, plainHTTP = old, oldHTTP }(scope.CommonPorts, plainHTTP)
+	scope.CommonPorts = []int{toHTTPS, toHTTP, page, silent}
+	plainHTTP = map[int]bool{toHTTPS: true, toHTTP: true, page: true, silent: true}
+
+	s := &scope.Scope{Rate: scope.Rate{ConnectionsPerSecond: 1000}, CheckPorts: "common",
+		Targets: []scope.Target{{Host: "127.0.0.1", Internal: true, Ports: []scope.Port{{Number: 1, Protocol: scope.TLS}}}}}
+	r := (&Checker{Guard: scope.NewGuard(s), Timeout: time.Second}).Check(context.Background(), s)[0]
+	if len(r.Open) != 4 {
+		t.Fatalf("open %v", r.Open)
+	}
+	var codes []string
+	for _, i := range r.Issues {
+		codes = append(codes, i.Code)
+		if !strings.Contains(i.Message, "redirect to HTTPS") {
+			t.Fatalf("message %q", i.Message)
+		}
+	}
+	want := []string{"port:" + itoa(toHTTP), "port:" + itoa(page), "port:" + itoa(silent)}
+	slices.Sort(want)
+	slices.Sort(codes)
+	if !slices.Equal(codes, want) {
+		t.Fatalf("issues %v, want %v", codes, want)
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

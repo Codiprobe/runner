@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/codiprobe/runner/live"
 	"time"
 )
 
@@ -93,6 +95,18 @@ func TestLoginAndSignedRequest(t *testing.T) {
 		}
 		io.WriteString(w, `{"url":"http://x/scan"}`)
 	})
+	var liveRun map[string]any
+	mux.HandleFunc("POST /api/scopes/scp_1/live/runs", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sig, _ := base64.StdEncoding.DecodeString(r.Header.Get("Codiprobe-Signature"))
+		if !ed25519.Verify(public, signed("POST", "/api/scopes/scp_1/live/runs", r.Header.Get("Codiprobe-Timestamp"), body), sig) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		json.Unmarshal(body, &liveRun)
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"id":"lrn_1"}`)
+	})
 	mux.HandleFunc("GET /api/scopes", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://127.0.0.1:1/", http.StatusFound)
 	})
@@ -120,6 +134,10 @@ func TestLoginAndSignedRequest(t *testing.T) {
 	if u, err := c.Upload(context.Background(), []byte(`{}`)); err != nil || u != "http://x/scan" {
 		t.Errorf("upload: %q, %v", u, err)
 	}
+	sum := &live.Summary{Version: 2, StopReason: "the engine finished", Findings: map[string]int{"high": 1}, Totals: live.Totals{Requests: 7}}
+	if err := c.LiveRun(context.Background(), "scp_1", sum); err != nil || liveRun["requests"] != 7.0 || liveRun["version"] != 2.0 {
+		t.Errorf("live run: %v, %v", liveRun, err)
+	}
 	var api *APIError
 	if _, err := c.Scopes(context.Background()); !errors.As(err, &api) || api.Status != http.StatusFound {
 		t.Errorf("followed a redirect: %v", err)
@@ -140,5 +158,57 @@ func TestURL(t *testing.T) {
 func TestNotLinked(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "none")); !errors.Is(err, ErrNotLinked) {
 		t.Error(err)
+	}
+}
+
+func livePayload(t *testing.T, change func(map[string]any)) (data, signature []byte) {
+	t.Helper()
+	now := time.Now().UTC()
+	p := map[string]any{
+		"scope_id": "scp_1", "version": 2, "runner_id": "run_1", "expires_at": now.Add(5 * time.Minute).Format(time.RFC3339),
+		"stopped_at": nil, "confirmed_by": "Luuk <l@example.com>",
+		"live": map[string]any{"environment": "staging", "from": now.Format(time.RFC3339), "until": now.Add(time.Hour).Format(time.RFC3339),
+			"classes": []string{"access_control"}, "budget": 100, "per_second": 2,
+			"writes": []any{map[string]any{"methods": []string{"POST"}, "prefix": "/api/test/"}}, "contact": map[string]any{"name": "Luuk", "phone": "+31 6"}},
+	}
+	if change != nil {
+		change(p)
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, ed25519.Sign(serverPrivate, append([]byte(liveContext), data...))
+}
+
+func TestSignedLive(t *testing.T) {
+	c := &Config{RunnerID: "run_1", ServerKey: serverPublic}
+	data, sig := livePayload(t, nil)
+	l, err := c.openLive(data, sig, "scp_1", time.Now())
+	if err != nil || l.Version != 2 || l.StoppedAt != nil || l.Budget != 100 || l.Writes[0].Prefix != "/api/test/" {
+		t.Fatalf("%+v, %v", l, err)
+	}
+	// A scope signature never passes as a live part, nor the other way around.
+	if _, err := c.openLive(data, ed25519.Sign(serverPrivate, append([]byte(scopeContext), data...)), "scp_1", time.Now()); err == nil {
+		t.Error("accepted a scope signature")
+	}
+	if _, err := c.open(data, sig, "scp_1", time.Now()); err == nil {
+		t.Error("a live signature passed as a scope")
+	}
+	stopped, sig2 := livePayload(t, func(p map[string]any) { p["stopped_at"] = time.Now().UTC().Format(time.RFC3339) })
+	if l, err := c.openLive(stopped, sig2, "scp_1", time.Now()); err != nil || l.StoppedAt == nil {
+		t.Errorf("stopped: %+v, %v", l, err)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"other runner":  func(p map[string]any) { p["runner_id"] = "run_2" },
+		"other scope":   func(p map[string]any) { p["scope_id"] = "scp_2" },
+		"expired":       func(p map[string]any) { p["expires_at"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339) },
+		"unknown rule":  func(p map[string]any) { p["live"].(map[string]any)["only_at_night"] = true },
+		"unknown class": func(p map[string]any) { p["live"].(map[string]any)["classes"] = []string{"dos"} },
+	} {
+		data, sig := livePayload(t, change)
+		if _, err := c.openLive(data, sig, "scp_1", time.Now()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

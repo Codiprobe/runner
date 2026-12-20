@@ -22,12 +22,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/codiprobe/runner/live"
 	"github.com/codiprobe/runner/scope"
 )
 
 const (
 	requestContext = "codiprobe-request-v1\n"
 	scopeContext   = "codiprobe-scope-v1\n"
+	liveContext    = "codiprobe-live-v1\n"
 	maxResponse    = 4 << 20
 )
 
@@ -342,6 +344,69 @@ func (c *Config) open(payload, signature []byte, id string, now time.Time) (*Sig
 		return nil, err
 	}
 	return &SignedScope{ID: p.ScopeID, Version: p.Version, Scope: s}, nil
+}
+
+// SignedLive is the live part of a scope, signed by the control plane for this runner.
+type SignedLive struct {
+	ScopeID     string
+	Version     int
+	ConfirmedBy string
+	StoppedAt   *time.Time // someone pressed stop in the dashboard
+	live.Spec
+}
+
+// Live downloads the live part of a scope. A runner asks for it before a live run and keeps asking during it.
+func (c *Config) Live(ctx context.Context, id string) (*SignedLive, error) {
+	var env struct {
+		Payload   []byte `json:"payload"`
+		Signature []byte `json:"signature"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/api/scopes/"+url.PathEscape(id)+"/live", nil, &env); err != nil {
+		return nil, err
+	}
+	return c.openLive(env.Payload, env.Signature, id, time.Now())
+}
+
+func (c *Config) openLive(payload, signature []byte, id string, now time.Time) (*SignedLive, error) {
+	if !ed25519.Verify(c.ServerKey, append([]byte(liveContext), payload...), signature) {
+		return nil, errors.New("the live part is not signed by the control plane this runner is linked to")
+	}
+	var p struct {
+		ScopeID     string     `json:"scope_id"`
+		Version     int        `json:"version"`
+		RunnerID    string     `json:"runner_id"`
+		ExpiresAt   time.Time  `json:"expires_at"`
+		StoppedAt   *time.Time `json:"stopped_at"`
+		ConfirmedBy string     `json:"confirmed_by"`
+		Live        live.Spec  `json:"live"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields() // a rule this version doesn't know must not be ignored
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("live part: %w (a newer runner may be needed)", err)
+	}
+	switch {
+	case p.RunnerID != c.RunnerID:
+		return nil, errors.New("the live part was signed for another runner")
+	case p.ScopeID != id:
+		return nil, errors.New("the control plane sent the live part of another scope")
+	case !now.Before(p.ExpiresAt):
+		return nil, errors.New("the signature on the live part has expired: check this machine's clock")
+	}
+	if _, err := p.Live.Policy(); err != nil {
+		return nil, err
+	}
+	return &SignedLive{ScopeID: p.ScopeID, Version: p.Version, ConfirmedBy: printable(p.ConfirmedBy), StoppedAt: p.StoppedAt, Spec: p.Live}, nil
+}
+
+// LiveRun reports the summary of a live run: counts and times only.
+func (c *Config) LiveRun(ctx context.Context, id string, s *live.Summary) error {
+	body, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	var out struct{}
+	return c.call(ctx, http.MethodPost, "/api/scopes/"+url.PathEscape(id)+"/live/runs", body, &out)
 }
 
 // Upload sends a result document and returns where to see it.

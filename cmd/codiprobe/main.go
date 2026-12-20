@@ -43,11 +43,16 @@ const usage = `Usage:
   codiprobe daemon [--every 24h] [--modules quantum,surface] [--scope SCOPE-ID] [--timeout 10s]
       Keeps running: scans the scopes of the workspace at that interval (1h to 720h) and uploads the results. --scope limits
       it to one scope. Checks in with the workspace every hour, so that it can warn you when this machine goes silent.
+  codiprobe live --scope SCOPE-ID --engine IMAGE [--out DIR]
+      Runs a live test, only as confirmed in the live part of the scope: in its time window, within its budget and rules. The
+      engine runs in a container with no network; the scope proxy on this machine is its only way out. Every request is in
+      DIR/requests.jsonl (no bodies, headers or query values); the dashboard gets the counts. Stop with Ctrl-C or in the
+      dashboard. Needs docker.
   codiprobe upload result.json
       Uploads a result that was written earlier.
   codiprobe --version
 
-For scan and daemon: --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
+For scan, daemon and live: --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
 
 scan quantum measures the TLS and SSH key exchange, versions, ciphers and certificates of the endpoints in the scope.
 scan surface visits the front page of every HTTPS endpoint: security headers, cookies, redirects. It also asks for about 20
@@ -75,6 +80,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return scan(ctx, args[1], args[2:], out)
 	case len(args) >= 1 && args[0] == "daemon":
 		return daemon(ctx, args[1:], out)
+	case len(args) >= 1 && args[0] == "live":
+		return liveTest(ctx, args[1:], out)
 	case len(args) == 2 && args[0] == "upload":
 		return upload(ctx, args[1], out)
 	}

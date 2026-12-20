@@ -4,6 +4,22 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## Unreleased
+
+## 0.1.0-rc.6
+
+- Port checks: an open port 80 that answers `GET /` with a redirect to an `https://` address is no issue any more. Port 80 is
+  still reported when it serves a page, redirects to plain HTTP or doesn't answer.
+- New package `live`: the scope proxy for the live pentest (phase 3). It also reads tunnels (CONNECT) to the endpoints of the scope, with
+  a certificate authority made per run and limited to the scope's hosts. Not used by a command yet.
+- The runner can read the signed live part of a scope (`/api/scopes/{id}/live`) and turn it into the proxy's rules; `live.Watch` stops the
+  proxy when someone presses stop in the dashboard, or after 3 checks without an answer.
+- New command `codiprobe live --scope ID --engine IMAGE`: runs a live test as confirmed in the dashboard. The engine runs in a container
+  with `--network none`, a read-only root and no capabilities; the scope proxy on a Unix socket is its only way out. The run stops when
+  the engine ends, the window ends, the budget is used up, the target fails, on Ctrl-C, on Stop in the dashboard, after 3 checks
+  without an answer, or when a new version of the live part is confirmed. Every request is in `requests.jsonl` (no bodies, headers or
+  query values); the dashboard gets only the counts. No engine is published yet.
+
 ## 0.1.0-rc.5
 
 - `codiprobe daemon` no longer logs a line per host. It logs one line per scan with totals, such as

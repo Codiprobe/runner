@@ -1,12 +1,17 @@
-// Package ports finds ports that are open on a host but not listed in the scope (check_ports). It only opens and closes a TCP
-// connection, through the scope's Guard, so the rate limit and every address rule apply. Nothing is sent.
+// Package ports finds ports that are open on a host but not listed in the scope (check_ports). It opens and closes a TCP
+// connection, through the scope's Guard, so the rate limit and every address rule apply. On an open plain-HTTP port it sends
+// one GET for / to see whether the port only redirects to HTTPS; nothing else is sent.
 package ports
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"sync"
@@ -71,6 +76,9 @@ var known = map[int]port{
 	11211: {"Memcached", "high", "Memcached has no passwords."},
 	27017: {"MongoDB", "high", "MongoDB often answers without a password."},
 }
+
+// plainHTTP are the ports where an open port that only redirects to HTTPS is expected, so it is no issue. A variable for the tests.
+var plainHTTP = map[int]bool{80: true}
 
 var lower = map[string]string{"high": "medium", "medium": "low", "low": "info", "info": "info"}
 
@@ -162,9 +170,44 @@ func (c *Checker) host(ctx context.Context, eps []scope.Endpoint, listed []int, 
 		r.Status = "measured"
 	}
 	for _, p := range r.Open {
+		if plainHTTP[p] && ctx.Err() == nil {
+			if i := slices.IndexFunc(eps, func(e scope.Endpoint) bool { return e.Port == p }); i >= 0 && c.redirects(ctx, eps[i], addr, timeout) {
+				continue
+			}
+		}
 		r.Issues = append(r.Issues, issue(r.Host, addr, p, eps[0].Internal))
 	}
 	return r
+}
+
+// redirects says whether a plain-HTTP port answers GET / with a redirect to an https:// address. False on any doubt, so the
+// port is reported as before.
+func (c *Checker) redirects(ctx context.Context, e scope.Endpoint, addr netip.Addr, timeout time.Duration) bool {
+	conn, err := c.Guard.Dial(ctx, e, addr, timeout)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(timeout))
+	host := e.Host
+	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
+		host = "[" + host + "]"
+	}
+	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: codiprobe\r\nAccept: */*\r\nConnection: close\r\n\r\n", host); err != nil {
+		return false
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 64<<10)), nil)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return false
+	}
+	u, err := url.Parse(resp.Header.Get("Location"))
+	return err == nil && u.Scheme == "https" && u.Host != ""
 }
 
 // try says whether the port accepted a connection. An error only for what says nothing about the port: the scope refused the
@@ -196,6 +239,9 @@ func issue(host string, addr netip.Addr, p int, internal bool) result.Issue {
 	msg := fmt.Sprintf("Port %d (%s) is open on %s (%s), but the scope does not list it.", p, k.name, host, addr)
 	if k.why != "" {
 		msg += " " + k.why
+	}
+	if plainHTTP[p] {
+		msg += " It does not answer with a redirect to HTTPS, so visitors who type the name may get the site without encryption."
 	}
 	msg += " If nobody needs it from here, close it in the firewall; if it should be open, add it to the scope."
 	return result.Issue{Code: "port:" + strconv.Itoa(p), Severity: sev, Message: msg}
