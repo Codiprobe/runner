@@ -37,7 +37,7 @@ type Checker struct {
 	Guard   *scope.Guard
 	Timeout time.Duration
 	Version string // for the User-Agent
-	// SkipFiles leaves out the files that should not be public: about 20 requests per endpoint.
+	// SkipFiles leaves out the files that should not be public and security.txt: about 45 requests per endpoint.
 	SkipFiles bool
 }
 
@@ -126,6 +126,9 @@ func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr,
 		judge(w, res, next, net.ParseIP(host) != nil)
 		if files && !c.SkipFiles {
 			c.exposed(ctx, transport, &url.URL{Scheme: "https", Host: authority}, w)
+			if net.ParseIP(host) == nil {
+				c.securityTxt(ctx, transport, &url.URL{Scheme: "https", Host: authority}, w, time.Now())
+			}
 		}
 		return
 	}
@@ -290,4 +293,61 @@ func clean(s string) string {
 		s = s[:maxValue]
 	}
 	return s
+}
+
+// securityTxt looks for /.well-known/security.txt (RFC 9116): where to report a vulnerability, and until when that holds.
+// Only on a name, not an address, and only when the file pass ran to the end.
+func (c *Checker) securityTxt(ctx context.Context, t *http.Transport, base *url.URL, w *result.Web, now time.Time) {
+	if !w.FilesChecked {
+		return
+	}
+	u := *base
+	u.Path = "/.well-known/security.txt"
+	var text string
+	for hop := 0; hop < 2; hop++ {
+		res, err := c.get(ctx, t, &u, true)
+		if err != nil {
+			return
+		}
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 32<<10))
+		res.Body.Close()
+		if next := location(&u, res); next != nil && next.Scheme == "https" && strings.EqualFold(next.Host, u.Host) && hop == 0 {
+			u = *next
+			continue
+		}
+		switch res.StatusCode {
+		case http.StatusOK, http.StatusPartialContent:
+			text = string(b)
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusForbidden:
+			return // no answer we can judge
+		}
+		break
+	}
+	add := func(code, severity, message string) {
+		w.Issues = append(w.Issues, result.Issue{Code: code, Severity: severity, Message: message})
+	}
+	contact, expires := "", ""
+	for line := range strings.SplitSeq(text, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		switch {
+		case !ok:
+		case strings.EqualFold(k, "Contact") && contact == "":
+			contact = strings.TrimSpace(v)
+		case strings.EqualFold(k, "Expires") && expires == "":
+			expires = strings.TrimSpace(v)
+		}
+	}
+	if strings.Contains(text, "<") || contact == "" {
+		add("no_security_txt", "info", "No security.txt (RFC 9116) at /.well-known/security.txt, so someone who finds a problem doesn't know where to report it.")
+		return
+	}
+	if expires == "" {
+		add("security_txt_no_expires", "info", "security.txt has no Expires line, which RFC 9116 asks for.")
+		return
+	}
+	if at, err := time.Parse(time.RFC3339, expires); err != nil {
+		add("security_txt_no_expires", "info", "security.txt has an Expires line that isn't a date in RFC 3339 form: "+clean(expires)+".")
+	} else if at.Before(now) {
+		add("security_txt_expired", "low", "security.txt expired on "+at.UTC().Format(time.DateOnly)+", so its contact details may be out of date.")
+	}
 }

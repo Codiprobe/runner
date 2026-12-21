@@ -266,7 +266,15 @@
             "phpinfo",
             "server_status",
             "actuator",
-            "directory_listing"
+            "directory_listing",
+            "svn",
+            "ds_store",
+            "compose_file",
+            "package_token",
+            "sftp_config",
+            "debug_tool",
+            "admin_panel",
+            "api_description"
           ]
         },
         "size": {

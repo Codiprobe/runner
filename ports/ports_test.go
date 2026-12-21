@@ -170,3 +170,26 @@ func TestAPlainHTTPPortThatOnlyRedirectsIsNoIssue(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestRedirectCheckOnIPv6(t *testing.T) {
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback here:", err)
+	}
+	var host string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host = r.Host
+		http.Redirect(w, r, "https://example.test/", http.StatusMovedPermanently)
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	p := l.Addr().(*net.TCPAddr).Port
+	defer func(old []int, oldHTTP map[int]bool) { scope.CommonPorts, plainHTTP = old, oldHTTP }(scope.CommonPorts, plainHTTP)
+	scope.CommonPorts, plainHTTP = []int{p}, map[int]bool{p: true}
+	s := &scope.Scope{Rate: scope.Rate{ConnectionsPerSecond: 1000}, CheckPorts: "common",
+		Targets: []scope.Target{{Host: "::1", Internal: true, Ports: []scope.Port{{Number: 1, Protocol: scope.TLS}}}}}
+	r := (&Checker{Guard: scope.NewGuard(s), Timeout: time.Second}).Check(context.Background(), s)[0]
+	if len(r.Open) != 1 || len(r.Issues) != 0 || host != "[::1]" {
+		t.Fatalf("%+v host %q", r, host)
+	}
+}

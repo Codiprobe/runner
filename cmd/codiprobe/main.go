@@ -55,7 +55,7 @@ const usage = `Usage:
 For scan, daemon and live: --public-only refuses private addresses; --deny refuses an address or CIDR range and may be repeated.
 
 scan quantum measures the TLS and SSH key exchange, versions, ciphers and certificates of the endpoints in the scope.
-scan surface visits the front page of every HTTPS endpoint: security headers, cookies, redirects. It also asks for about 20
+scan surface visits the front page of every HTTPS endpoint: security headers, cookies, redirects. It also asks for about 40
 files that should not be public, such as /.env. Secrets in them are removed on this machine. --skip-files leaves them out.
 Scan only what you have authority over.
 `

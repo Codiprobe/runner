@@ -26,7 +26,7 @@ codiprobe scan quantum                        # scans a scope of the workspace a
 `codiprobe scan surface` takes the same options. It visits the front page of every HTTPS endpoint in the scope, like a browser, and
 reports security headers, cookie flags, redirects and CORS. It stores no page content and no cookie values.
 
-It also asks for about 20 files and pages that should not be public ([the list](./web/exposed.go)). When one is there, the result says
+It also asks for about 40 files and pages that should not be public, and for `/.well-known/security.txt` ([the list](./web/exposed.go)). When one is there, the result says
 where, and shows its settings **without the secrets**: they are removed on this machine, before anything is written or sent. Only
 names and values that are recognised as harmless stay ([how](./web/redact.go)). A firewall may see these requests as an attack: the
 runner stops after a few refusals, and `--skip-files` leaves them out.

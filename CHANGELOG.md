@@ -6,6 +6,12 @@ message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file 
 
 ## Unreleased
 
+## 0.1.0-rc.7
+
+- Surface: about 20 more paths that should not be public: Subversion, `.DS_Store`, Docker Compose files, `.npmrc` with a token,
+  editor upload settings (`sftp.json`), Laravel and Symfony debug tools (Ignition with code execution on, Telescope, the
+  profiler), phpMyAdmin, Adminer, Horizon, and OpenAPI descriptions (info). `.git/HEAD` is checked next to `.git/config`.
+- Surface: `/.well-known/security.txt` (RFC 9116): missing, without `Expires`, or expired.
 ## 0.1.0-rc.6
 
 - Port checks: an open port 80 that answers `GET /` with a redirect to an `https://` address is no issue any more. Port 80 is

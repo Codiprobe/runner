@@ -45,10 +45,35 @@ func starts(parts ...string) func(string) bool {
 }
 
 var (
-	envLine   = regexp.MustCompile(`(?m)^(?:export )?[A-Z][A-Z0-9]*_[A-Z0-9_]+ ?=`)
-	userHash  = regexp.MustCompile(`^[^\s:<>]{1,64}:(?:\$|\{SHA\})\S{8,}`)
-	root      = regexp.MustCompile(`DOCUMENT_ROOT[^<]{0,10}</td>\s*<td[^>]*>\s*([^<]{1,300}?)\s*</td>`)
-	unixPath  = regexp.MustCompile(`^/[A-Za-z0-9_./@-]{0,200}$`)
+	envLine  = regexp.MustCompile(`(?m)^(?:export )?[A-Z][A-Z0-9]*_[A-Z0-9_]+ ?=`)
+	userHash = regexp.MustCompile(`^[^\s:<>]{1,64}:(?:\$|\{SHA\})\S{8,}`)
+	root     = regexp.MustCompile(`DOCUMENT_ROOT[^<]{0,10}</td>\s*<td[^>]*>\s*([^<]{1,300}?)\s*</td>`)
+	unixPath = regexp.MustCompile(`^/[A-Za-z0-9_./@-]{0,200}$`)
+	// .svn/entries of Subversion 1.4 to 1.6 starts with its format number; 1.7 and newer keep wc.db, an SQLite file.
+	svnEntries      = regexp.MustCompile(`^(?:8|9|10|12)\n\n\S*\ndir\n`)
+	composeServices = regexp.MustCompile(`(?m)^services:\s*$`)
+	isSFTP          = func(b string) bool {
+		var a map[string]any
+		if json.Unmarshal([]byte(b), &a) != nil {
+			return false
+		}
+		return a["host"] != nil && (a["password"] != nil || a["privateKeyPath"] != nil || a["protocol"] != nil)
+	}
+	// Laravel Ignition answers this with can_execute_commands true when debug is on (CVE-2021-3129 when old).
+	isDebug = func(b string) bool {
+		var a map[string]any
+		if json.Unmarshal([]byte(b), &a) == nil {
+			return a["can_execute_commands"] == true
+		}
+		return has("Symfony Profiler", "<title>Telescope", "Laravel Telescope")(b)
+	}
+	isAPIDoc = func(b string) bool {
+		var a map[string]any
+		if json.Unmarshal([]byte(b), &a) != nil {
+			return false
+		}
+		return (a["openapi"] != nil || a["swagger"] != nil) && a["paths"] != nil
+	}
 	isSpringy = func(b string) bool {
 		var a struct {
 			Links map[string]any `json:"_links"`
@@ -60,7 +85,7 @@ var (
 	}
 
 	env = kind{"env", "high", "A settings file", func(b string) bool { return !strings.Contains(b, "<") && envLine.MatchString(b) }, true}
-	git = kind{"git", "high", "The Git repository of the website", starts("[core]"), true}
+	git = kind{"git", "high", "The Git repository of the website", starts("[core]", "ref: refs/"), true}
 	php = kind{"php_config", "high", "A copy of a PHP settings file", func(b string) bool {
 		return strings.HasPrefix(strings.TrimSpace(b), "<?php") && strings.Contains(b, "define(")
 	}, true}
@@ -72,6 +97,18 @@ var (
 	status  = kind{"server_status", "medium", "The status page of the web server, with the addresses of visitors", has("<title>Apache Status"), false}
 	spring  = kind{"actuator", "high", "Internal pages of a Spring application, which can show its settings or memory", isSpringy, false}
 	listing = kind{"directory_listing", "low", "A list of the files in the folder", has("<title>Index of /"), false}
+	svn     = kind{"svn", "high", "The Subversion folder of the website, with its code", func(b string) bool {
+		return strings.HasPrefix(b, "SQLite format 3") || svnEntries.MatchString(b)
+	}, false}
+	dsStore = kind{"ds_store", "low", "A macOS folder file that lists the names of the files next to it", starts("\x00\x00\x00\x01Bud1"), false}
+	compose = kind{"compose_file", "medium", "A Docker Compose file, which tells how the site is built and may hold passwords", func(b string) bool {
+		return composeServices.MatchString(b) && (strings.Contains(b, "image:") || strings.Contains(b, "build:")) && !strings.Contains(b, "<")
+	}, true}
+	npmrc  = kind{"package_token", "high", "An .npmrc file with a token for a package registry", has("_authToken", "_auth="), false}
+	sftp   = kind{"sftp_config", "high", "The upload settings of an editor, often with a password", isSFTP, false}
+	debug  = kind{"debug_tool", "high", "A debug tool of the framework, which shows requests, settings or lets others run code", isDebug, false}
+	panel  = kind{"admin_panel", "medium", "A database or queue dashboard that anyone can reach (only its login, or more)", has("<title>phpMyAdmin", "- Adminer</title>", "<title>Horizon", "Laravel Horizon"), false}
+	apiDoc = kind{"api_description", "info", "A description of the API, which may be intended", isAPIDoc, false}
 
 	// phpinfo first: it tells where the website is on disk.
 	files = []struct {
@@ -85,8 +122,17 @@ var (
 		{"/.ssh/id_rsa", private}, {"/id_rsa", private}, {"/server.key", private},
 		{"/.htpasswd", logins}, {"/backup.sql", dump}, {"/dump.sql", dump}, {"/database.sql", dump},
 		{"/server-status", status}, {"/actuator", spring},
+		{"/.git/HEAD", git}, {"/.svn/wc.db", svn}, {"/.svn/entries", svn}, {"/.DS_Store", dsStore},
+		{"/docker-compose.yml", compose}, {"/docker-compose.yaml", compose}, {"/compose.yaml", compose},
+		{"/.npmrc", npmrc}, {"/.vscode/sftp.json", sftp}, {"/sftp-config.json", sftp},
+		{"/_ignition/health-check", debug}, {"/_profiler", debug}, {"/telescope", debug},
+		{"/phpmyadmin/", panel}, {"/adminer.php", panel}, {"/horizon", panel},
+		{"/openapi.json", apiDoc}, {"/swagger.json", apiDoc}, {"/v3/api-docs", apiDoc},
 	}
 )
+
+// pages are made by the application, not files on disk, so they have no place on the server's disk.
+var pages = map[string]bool{status.name: true, spring.name: true, debug.name: true, panel.name: true, apiDoc.name: true}
 
 const (
 	maxBody    = 128 << 10
@@ -128,7 +174,7 @@ func (c *Checker) exposed(ctx context.Context, t *http.Transport, base *url.URL,
 				}
 			}
 		}
-		if disk != "" && f.kind.name != status.name && f.kind.name != spring.name {
+		if disk != "" && !pages[f.kind.name] {
 			e.ServerPath = disk + f.path
 		}
 		if f.kind.settings {

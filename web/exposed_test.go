@@ -88,16 +88,26 @@ func TestRedactNeverLeaks(t *testing.T) {
 func TestExposed(t *testing.T) {
 	var asked []string
 	answers := map[string]string{
-		"/":             "<title>Home</title>",
-		"/.env":         envFile,
-		"/phpinfo.php":  `<title>PHP 8.5.1 - phpinfo()</title><tr><td class="e">$_SERVER['DOCUMENT_ROOT']</td><td class="v">/var/www/html</td></tr>`,
-		"/backup.sql":   "-- MySQL dump 10.13\nINSERT INTO users VALUES ('hunter2')",
-		"/.ssh/id_rsa":  "-----BEGIN OPENSSH PRIVATE KEY-----\nhunter2",
-		"/actuator":     `{"_links":{"health":{"href":"x"}}}`,
-		"/.env.old":     "<html>DB_PASSWORD=x</html>",
-		"/.git/config":  "<!doctype html>",
-		"/.htpasswd":    "bob:$apr1$hunter2hunter2",
-		"/.env.staging": envFile,
+		"/":                       "<title>Home</title>",
+		"/.env":                   envFile,
+		"/phpinfo.php":            `<title>PHP 8.5.1 - phpinfo()</title><tr><td class="e">$_SERVER['DOCUMENT_ROOT']</td><td class="v">/var/www/html</td></tr>`,
+		"/backup.sql":             "-- MySQL dump 10.13\nINSERT INTO users VALUES ('hunter2')",
+		"/.ssh/id_rsa":            "-----BEGIN OPENSSH PRIVATE KEY-----\nhunter2",
+		"/actuator":               `{"_links":{"health":{"href":"x"}}}`,
+		"/.env.old":               "<html>DB_PASSWORD=x</html>",
+		"/.git/config":            "<!doctype html>",
+		"/.htpasswd":              "bob:$apr1$hunter2hunter2",
+		"/.env.staging":           envFile,
+		"/.git/HEAD":              "ref: refs/heads/main\n",
+		"/.DS_Store":              "\x00\x00\x00\x01Bud1\x00\x00",
+		"/.npmrc":                 "//registry.npmjs.org/:_authToken=npm_hunter2\n",
+		"/docker-compose.yml":     "services:\n  db:\n    image: mysql:8\n    environment:\n      MYSQL_ROOT_PASSWORD: hunter2\n",
+		"/_ignition/health-check": `{"can_execute_commands":true}`,
+		"/telescope":              "<!doctype html><title>Telescope</title>",
+		"/horizon":                "<html><title>Home</title></html>",
+		"/openapi.json":           `{"openapi":"3.1.0","paths":{}}`,
+		"/swagger.json":           `{"swagger":"2.0"}`,
+		"/.svn/entries":           "12\n",
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.URL.Path)
@@ -114,7 +124,11 @@ func TestExposed(t *testing.T) {
 		got = append(got, e.Path+" "+e.ServerPath)
 	}
 	slices.Sort(got)
-	if strings.Join(got, "\n") != "/.env /var/www/html/.env\n/.htpasswd /var/www/html/.htpasswd\n/.ssh/id_rsa /var/www/html/.ssh/id_rsa\n/backup.sql /var/www/html/backup.sql\n/phpinfo.php /var/www/html/phpinfo.php" {
+	want := []string{"/.DS_Store /var/www/html/.DS_Store", "/.env /var/www/html/.env", "/.git/HEAD /var/www/html/.git/HEAD", "/.htpasswd /var/www/html/.htpasswd",
+		"/.npmrc /var/www/html/.npmrc", "/.ssh/id_rsa /var/www/html/.ssh/id_rsa", "/_ignition/health-check ",
+		"/backup.sql /var/www/html/backup.sql", "/docker-compose.yml /var/www/html/docker-compose.yml", "/openapi.json ",
+		"/phpinfo.php /var/www/html/phpinfo.php", "/telescope "}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Error(got)
 	}
 	if data, _ := json.Marshal(w); strings.Contains(strings.ToLower(string(data)), "hunter2") {
@@ -123,7 +137,8 @@ func TestExposed(t *testing.T) {
 	if !slices.ContainsFunc(w.Issues, func(i result.Issue) bool { return i.Code == "exposed:/.env" && i.Severity == "high" }) {
 		t.Error(w.Issues)
 	}
-	if len(asked) != len(files)+1 || !w.FilesChecked {
+	// The front page, every file, and security.txt.
+	if len(asked) != len(files)+2 || !w.FilesChecked {
 		t.Errorf("%d requests", len(asked))
 	}
 }

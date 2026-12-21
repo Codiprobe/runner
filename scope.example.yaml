@@ -6,7 +6,7 @@ authorized_at: 2026-12-16
 rate:
   connections_per_second: 5 # for the whole scan; 1 to 50
 # Optional. `scan surface` also tries a TCP connect to about 40 common ports of every host below (scope.CommonPorts) and reports
-# those that are open but not listed. Nothing is sent over those connections. Leave it out to touch only the ports listed.
+# those that are open but not listed. Nothing is sent over those connections, except one GET / on an open port 80 (to see whether it only redirects). Leave it out to touch only the ports listed.
 # check_ports: common
 targets:
   - host: www.example.com

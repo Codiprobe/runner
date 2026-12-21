@@ -15,11 +15,13 @@ import (
 	"github.com/codiprobe/runner/scope"
 )
 
-func check(t *testing.T, addr net.Addr) result.Web {
+func check(t *testing.T, addr net.Addr) result.Web { t.Helper(); return checkWith(t, addr, false) }
+
+func checkWith(t *testing.T, addr net.Addr, skipFiles bool) result.Web {
 	t.Helper()
 	s := &scope.Scope{Rate: scope.Rate{ConnectionsPerSecond: 1000}, Targets: []scope.Target{{Host: "127.0.0.1", ServerName: "host.test",
 		Ports: []scope.Port{{Number: addr.(*net.TCPAddr).Port, Protocol: scope.TLS}}}}}
-	r := (&Checker{Guard: scope.NewGuard(s), Timeout: 2 * time.Second}).Check(context.Background(), s.Endpoints()[0])
+	r := (&Checker{Guard: scope.NewGuard(s), Timeout: 2 * time.Second, SkipFiles: skipFiles}).Check(context.Background(), s.Endpoints()[0])
 	if len(r) != 1 {
 		t.Fatalf("%d results", len(r))
 	}
@@ -67,7 +69,7 @@ func TestJudge(t *testing.T) {
 		}, ""},
 	} {
 		srv := httptest.NewTLSServer(c.handler)
-		w := check(t, srv.Listener.Addr())
+		w := checkWith(t, srv.Listener.Addr(), true) // the files and security.txt have their own tests
 		srv.Close()
 		var codes []string
 		for _, i := range w.Issues {
@@ -110,5 +112,67 @@ func TestOtherServers(t *testing.T) {
 	defer smtp.Close()
 	if w := check(t, smtp.Listener.Addr()); w.Status != result.NotHTTP {
 		t.Errorf("smtp: %+v", w)
+	}
+}
+
+func TestSecurityTxt(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		body   string
+		code   string
+	}{
+		"missing":    {404, "", "no_security_txt"},
+		"a web page": {200, "<!doctype html><title>Shop</title>", "no_security_txt"},
+		"good":       {200, "Contact: mailto:security@example.com\nExpires: 2099-01-01T00:00:00Z\n", ""},
+		"expired":    {200, "Contact: mailto:security@example.com\nExpires: 2020-01-01T00:00:00Z\n", "security_txt_expired"},
+		"no expires": {200, "Contact: https://example.com/report\n", "security_txt_no_expires"},
+		"rate limit": {429, "", ""},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/":
+				w.WriteHeader(200)
+			case "/.well-known/security.txt":
+				w.WriteHeader(c.status)
+				w.Write([]byte(c.body))
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		w := check(t, srv.Listener.Addr())
+		srv.Close()
+		var got []string
+		for _, i := range w.Issues {
+			if strings.Contains(i.Code, "security_txt") {
+				got = append(got, i.Code)
+			}
+		}
+		if strings.Join(got, " ") != c.code {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// A scope may name an IPv6 address; the visit and the file pass work the same.
+func TestIPv6(t *testing.T) {
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback here:", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.env" {
+			w.Write([]byte("DB_PASSWORD=hunter2\n"))
+			return
+		}
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}))
+	srv.Listener = l
+	srv.StartTLS()
+	defer srv.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	s := &scope.Scope{Rate: scope.Rate{ConnectionsPerSecond: 1000}, Targets: []scope.Target{{Host: "::1", Internal: true, Ports: []scope.Port{{Number: port, Protocol: scope.TLS}}}}}
+	r := (&Checker{Guard: scope.NewGuard(s), Timeout: 2 * time.Second}).Check(context.Background(), s.Endpoints()[0])
+	if len(r) != 1 || r[0].Status != result.Measured || r[0].Address != "::1" || len(r[0].Exposed) != 1 {
+		t.Fatalf("%+v", r)
 	}
 }
