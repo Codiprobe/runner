@@ -43,11 +43,12 @@ const usage = `Usage:
   codiprobe daemon [--every 24h] [--modules quantum,surface] [--scope SCOPE-ID] [--timeout 10s]
       Keeps running: scans the scopes of the workspace at that interval (1h to 720h) and uploads the results. --scope limits
       it to one scope. Checks in with the workspace every hour, so that it can warn you when this machine goes silent.
-  codiprobe live --scope SCOPE-ID --engine IMAGE [--out DIR]
+  codiprobe live --scope SCOPE-ID --engine IMAGE [--accounts FILE] [--input FILE] [--out DIR]
       Runs a live test, only as confirmed in the live part of the scope: in its time window, within its budget and rules. The
       engine runs in a container with no network; the scope proxy on this machine is its only way out. Every request is in
       DIR/requests.jsonl (no bodies, headers or query values); the dashboard gets the counts. Stop with Ctrl-C or in the
-      dashboard. Needs docker.
+      dashboard. Needs docker. --accounts names the test accounts and their login headers (they stay on this machine: the
+      proxy adds them, the engine only sees the names). --input is a file for the engine, such as requests to replay.
   codiprobe upload result.json
       Uploads a result that was written earlier.
   codiprobe --version

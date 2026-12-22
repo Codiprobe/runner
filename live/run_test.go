@@ -211,3 +211,85 @@ func (rc RunConfig) run(t *testing.T) (*Summary, error) {
 	defer cancel()
 	return Run(ctx, rc)
 }
+
+// The engine names a test account; the proxy logs in as it. Its headers never reach the engine, the task or the log.
+func TestTestAccountsStayInTheRunner(t *testing.T) {
+	echo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Seen", r.Header.Get("Cookie")+"|"+r.Header.Get("Authorization")+"|"+r.Header.Get(AccountHeader))
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "rotated"})
+	}))
+	defer echo.Close()
+	rc, _ := runSetup(t)
+	port, _ := strconv.Atoi(strings.Split(echo.Listener.Addr().String(), ":")[1])
+	rc.Scope = &scope.Scope{Name: "Test", Rate: scope.Rate{ConnectionsPerSecond: 50},
+		Targets: []scope.Target{{Host: "127.0.0.1", Internal: true, Ports: []scope.Port{{Number: port, Protocol: scope.TLS}}}}}
+	rc.Guard = scope.NewGuard(rc.Scope)
+	rc.Prepare = func(px *Proxy) {
+		px.interval = 0
+		pool := x509.NewCertPool()
+		pool.AddCert(echo.Certificate())
+		px.forward.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	}
+	here := []string{"127.0.0.1:" + strconv.Itoa(port)}
+	rc.Accounts = map[string]Account{"a": {Headers: map[string]string{"Cookie": "session=secret-a"}, Hosts: here},
+		"b": {Headers: map[string]string{"Authorization": "Bearer secret-b"}, Hosts: here},
+		"c": {Headers: map[string]string{"Cookie": "session=secret-c"}, Hosts: []string{"other.test"}},
+		"d": {Headers: map[string]string{"Cookie": "session=secret-d"}, Hosts: []string{"127.0.0.1"}}}
+	rc.Input = []byte(`{"requests":[]}`)
+	var log strings.Builder
+	rc.Log = &log
+	rc.Keep = t.TempDir()
+	var seen []string
+	var folder []string
+	rc.Engine = fakeEngine(func(ctx context.Context, dir string) (int, error) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			folder = append(folder, e.Name())
+			if !e.IsDir() && e.Type().IsRegular() {
+				if data, _ := os.ReadFile(filepath.Join(dir, e.Name())); strings.Contains(string(data), "secret-") {
+					t.Errorf("%s holds a credential", e.Name())
+				}
+			}
+		}
+		c := viaSocket(t, dir)
+		for _, as := range []string{"a", "b", "", "nobody", "c", "d"} {
+			req, _ := http.NewRequest("GET", "https://"+echo.Listener.Addr().String()+"/orders/1", nil)
+			req.Header.Set("Cookie", "made-up=1")
+			if as != "" {
+				req.Header.Set(AccountHeader, as)
+			}
+			res, err := c.Do(req)
+			if err != nil {
+				return 1, err
+			}
+			res.Body.Close()
+			seen = append(seen, strconv.Itoa(res.StatusCode)+" "+res.Header.Get("X-Seen")+" "+res.Header.Get("Set-Cookie"))
+		}
+		os.Symlink("/etc/passwd", filepath.Join(dir, OutDir, "link"))
+		return 0, os.WriteFile(filepath.Join(dir, OutDir, "findings.json"), []byte(`[]`), 0o600)
+	})
+	if _, err := rc.run(t); err != nil {
+		t.Fatal(err)
+	}
+	// Set-Cookie only reaches the engine on its own requests; account c is for another host, d for another port (443).
+	want := []string{"200 session=secret-a|| ", "200 |Bearer secret-b| ", "200 made-up=1|| session=rotated", "400  ", "400  ", "400  "}
+	if !slices.Equal(seen, want) {
+		t.Errorf("seen %q, want %q", seen, want)
+	}
+	if !slices.Contains(folder, InputFile) {
+		t.Errorf("no input file: %v", folder)
+	}
+	if strings.Contains(log.String(), "secret-") || !strings.Contains(log.String(), `"account":"a"`) {
+		t.Errorf("log: %s", log.String())
+	}
+	kept, _ := os.ReadDir(rc.Keep)
+	if len(kept) != 1 || kept[0].Name() != "findings.json" {
+		t.Errorf("kept %v", kept)
+	}
+	for _, bad := range []Account{{Headers: map[string]string{"Host": "evil.test"}, Hosts: here}, {Headers: map[string]string{"Cookie": "x=1"}},
+		{Headers: map[string]string{"Cookie": "x=1"}, Hosts: []string{"a.test:99999"}}, {Headers: map[string]string{"Cookie": "x=1"}, Hosts: []string{"https://a.test"}}} {
+		if err := checkAccounts(map[string]Account{"a": bad}); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

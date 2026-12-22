@@ -4,7 +4,12 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
-## Unreleased
+## 0.1.0-rc.8
+
+- Test accounts must list their `hosts` (`host` or `host:port`); the proxy logs in as them only there. Answers to logged-in requests lose `Set-Cookie`.
+- `codiprobe live --accounts FILE`: test accounts with their login headers. They stay on this machine; the engine sends
+  `Codiprobe-Account: NAME` and the proxy adds the headers. `--input FILE` hands the engine a file; what the engine writes is
+  kept in `OUT/engine/`. `Proxy.TrustRoots` for a staging server with its own CA.
 
 ## 0.1.0-rc.7
 

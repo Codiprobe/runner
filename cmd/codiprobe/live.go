@@ -19,12 +19,14 @@ import (
 // and only through the scope proxy. The engine runs in a container with no network. The requests stay in a local log; the
 // control plane gets the counts.
 func liveTest(ctx context.Context, args []string, out io.Writer) error {
-	var scopeID, engine, dir string
+	var scopeID, engine, dir, accountsFile, inputFile string
 	var o options
 	err := parse("live", args, out, func(fs *flag.FlagSet) {
 		fs.StringVar(&scopeID, "scope", "", "")
 		fs.StringVar(&engine, "engine", "", "")
 		fs.StringVar(&dir, "out", "", "")
+		fs.StringVar(&accountsFile, "accounts", "", "")
+		fs.StringVar(&inputFile, "input", "", "")
 		o.define(fs)
 	})
 	switch {
@@ -34,6 +36,18 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("--scope is required: a live test is always for one scope")
 	case engine == "":
 		return errors.New("--engine is required: the container image of the test engine")
+	}
+	var accounts map[string]live.Account
+	if accountsFile != "" {
+		if accounts, err = live.ReadAccounts(accountsFile); err != nil {
+			return err
+		}
+	}
+	var input []byte
+	if inputFile != "" {
+		if input, err = os.ReadFile(inputFile); err != nil {
+			return err
+		}
 	}
 	c, err := linked()
 	if err != nil {
@@ -68,8 +82,8 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintln(out, "Stop it with Ctrl-C here, or with Stop live test in the dashboard.")
 	sum, runErr := live.Run(ctx, live.RunConfig{
 		Scope: signed.Scope, Spec: lv.Spec, Version: lv.Version, Guard: o.guard(signed.Scope), Log: logFile,
-		Engine: live.Docker{Image: engine},
-		Check:  func(ctx context.Context) (string, error) { return stillAllowed(ctx, c, scopeID, lv.Version) },
+		Engine: live.Docker{Image: engine}, Accounts: accounts, Input: input, Keep: filepath.Join(dir, "engine"),
+		Check: func(ctx context.Context) (string, error) { return stillAllowed(ctx, c, scopeID, lv.Version) },
 	})
 	if sum == nil {
 		return runErr
@@ -80,6 +94,7 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Stopped: %s. %d requests, %d refused by the proxy, %d server errors. Log: %s\n",
 		sum.StopReason, sum.Requests, sum.Refused, sum.ServerErrors, logPath)
+	fmt.Fprintf(out, "The engine's own output (its findings, which stay on this machine): %s\n", filepath.Join(dir, "engine"))
 	// Report even after an interrupt: the dashboard should know a run happened.
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()

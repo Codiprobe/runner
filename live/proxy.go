@@ -84,6 +84,7 @@ type Entry struct {
 	Reason   string    `json:"reason,omitempty"` // why it was refused
 	Status   int       `json:"status,omitempty"`
 	Duration float64   `json:"duration_ms,omitempty"`
+	Account  string    `json:"account,omitempty"` // the name of the test account, never its headers
 }
 
 // Proxy is an HTTP proxy for https:// endpoints of the scope. It takes absolute https:// URLs, and tunnels (CONNECT) to an
@@ -106,6 +107,7 @@ type Proxy struct {
 	errors5  int
 	next     time.Time
 	interval time.Duration
+	accounts map[string]Account
 }
 
 // New makes the proxy for one run. Every connection goes through the guard of the same scope.
@@ -149,6 +151,9 @@ func New(s *scope.Scope, p Policy, g *scope.Guard, log io.Writer) (*Proxy, error
 		Rewrite:   func(r *httputil.ProxyRequest) { r.Out.URL = r.In.URL; r.Out.Host = r.In.URL.Host },
 		Transport: transport,
 		ModifyResponse: func(res *http.Response) error {
+			if loggedIn(res.Request.Context()) {
+				res.Header.Del("Set-Cookie")
+			}
 			px.answered(res.StatusCode >= 500)
 			return nil
 		},
@@ -215,6 +220,15 @@ func (px *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := px.now()
+	account, err := px.login(r)
+	if err != nil {
+		px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Reason: err.Error(), Status: http.StatusBadRequest, Account: account})
+		http.Error(w, "Codiprobe scope proxy: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if account != "" {
+		r = r.WithContext(context.WithValue(r.Context(), asAccount{}, account))
+	}
 	status, reason := px.decide(r)
 	if reason == "" {
 		if err := px.wait(r.Context()); err != nil {
@@ -222,14 +236,14 @@ func (px *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if reason != "" {
-		px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Reason: reason, Status: status})
+		px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Reason: reason, Status: status, Account: account})
 		http.Error(w, "Codiprobe scope proxy: "+reason, status)
 		return
 	}
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 	px.forward.ServeHTTP(rec, r)
 	px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Allowed: true, Status: rec.status,
-		Duration: float64(px.now().Sub(start).Microseconds()) / 1000})
+		Duration: float64(px.now().Sub(start).Microseconds()) / 1000, Account: account})
 }
 
 // decide returns a status and a reason when the request must not go out, and counts it against the budget when it may.

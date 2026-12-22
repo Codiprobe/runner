@@ -26,6 +26,8 @@ const (
 	TaskFile    = "task.json"    // what to test: Task
 	OutDir      = "out"          // the only folder the engine may write
 	SummaryFile = "summary.json" // in OutDir: what the engine found, as counts (EngineSummary)
+	InputFile   = "input.json"   // optional: what the customer gives the engine, such as requests to replay (no secrets)
+	maxInput    = 1 << 20
 )
 
 // Task tells the engine what it may test. The proxy enforces it; the engine uses it to plan.
@@ -38,6 +40,7 @@ type Task struct {
 	Budget      int       `json:"budget"`
 	PerSecond   int       `json:"per_second"`
 	Writes      []Write   `json:"writes"`
+	Accounts    []string  `json:"accounts"` // names of the test accounts: send a request as one with the header Codiprobe-Account
 }
 
 // Severities are the levels an engine may count findings in.
@@ -79,6 +82,12 @@ type RunConfig struct {
 	Check func(context.Context) (string, error)
 	// Prepare, if set, can change the proxy before the engine starts (tests use it to trust a local server).
 	Prepare func(*Proxy)
+	// Accounts are the test accounts the proxy logs in as; their headers never reach the engine.
+	Accounts map[string]Account
+	// Input is handed to the engine as input.json, when set. It must hold no secrets: the engine can read it.
+	Input []byte
+	// Keep, when set, is a folder on this machine that gets a copy of what the engine wrote (its findings stay here).
+	Keep string
 }
 
 // Run starts the scope proxy on a socket in a new folder, the engine with only that folder, and stops both when the engine
@@ -101,6 +110,12 @@ func Run(ctx context.Context, rc RunConfig) (*Summary, error) {
 	}
 	if rc.Prepare != nil {
 		rc.Prepare(px)
+	}
+	if len(rc.Input) > maxInput {
+		return nil, fmt.Errorf("the input for the engine is %d bytes; at most %d", len(rc.Input), maxInput)
+	}
+	if err := px.SetAccounts(rc.Accounts); err != nil {
+		return nil, err
 	}
 
 	dir, err := os.MkdirTemp("", "codiprobe-live-")
@@ -148,6 +163,11 @@ func Run(ctx context.Context, rc RunConfig) (*Summary, error) {
 	}
 	sum.FinishedAt, sum.StopReason, sum.EngineExit, sum.Totals = time.Now().UTC().Truncate(time.Second), px.Stopped(), exit, px.Totals()
 	sum.Findings = readFindings(filepath.Join(dir, OutDir, SummaryFile))
+	if rc.Keep != "" {
+		if err := keepOutput(filepath.Join(dir, OutDir), rc.Keep); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("copying the engine's output: %w", err))
+		}
+	}
 	if runErr != nil && ctx.Err() == nil {
 		return sum, runErr
 	}
@@ -156,7 +176,7 @@ func Run(ctx context.Context, rc RunConfig) (*Summary, error) {
 
 func prepareDir(dir string, rc RunConfig, px *Proxy) error {
 	t := Task{Scope: rc.Scope.Name, Environment: rc.Spec.Environment, Classes: rc.Spec.Classes, Until: rc.Spec.Until,
-		Budget: rc.Spec.Budget, PerSecond: rc.Spec.PerSecond, Writes: rc.Spec.Writes, Endpoints: []string{}}
+		Budget: rc.Spec.Budget, PerSecond: rc.Spec.PerSecond, Writes: rc.Spec.Writes, Endpoints: []string{}, Accounts: px.AccountNames()}
 	for k := range px.endpoints {
 		t.Endpoints = append(t.Endpoints, "https://"+k)
 	}
@@ -165,7 +185,11 @@ func prepareDir(dir string, rc RunConfig, px *Proxy) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(
+	var input error
+	if rc.Input != nil {
+		input = os.WriteFile(filepath.Join(dir, InputFile), rc.Input, 0o644)
+	}
+	return errors.Join(input,
 		os.WriteFile(filepath.Join(dir, TaskFile), task, 0o644),
 		os.WriteFile(filepath.Join(dir, CAFile), px.CACertificate(), 0o644),
 		os.Mkdir(filepath.Join(dir, OutDir), 0o700),
@@ -216,6 +240,7 @@ func (d Docker) Args(dir, name string) []string {
 		"-e", "CODIPROBE_CA=/codiprobe/" + CAFile,
 		"-e", "CODIPROBE_TASK=/codiprobe/" + TaskFile,
 		"-e", "CODIPROBE_OUT=/codiprobe/" + OutDir,
+		"-e", "CODIPROBE_INPUT=/codiprobe/" + InputFile, // may not exist
 		d.Image}, d.Command...)
 }
 
