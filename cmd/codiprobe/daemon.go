@@ -19,6 +19,7 @@ import (
 
 const (
 	checkIn  = time.Hour
+	askEvery = time.Minute // for scans that someone asked for
 	minEvery = time.Hour
 	maxEvery = 30 * 24 * time.Hour
 )
@@ -36,6 +37,7 @@ type daemonRun struct {
 	modules []string
 	opts    options
 	jobs    map[string]*job
+	askFail bool // the last question for scan requests failed: log it once
 	out     io.Writer
 }
 
@@ -64,15 +66,75 @@ func daemon(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	d.log("Scanning for the workspace %q every %s", d.config.Workspace, d.every)
+	var next time.Time
 	for {
 		start := time.Now()
-		d.round(ctx, start)
+		if !start.Before(next) {
+			d.round(ctx, start)
+			next = start.Add(checkIn)
+		}
+		d.requested(ctx)
 		select {
 		case <-ctx.Done():
 			d.log("Stopped")
 			return nil
-		case <-time.After(time.Until(start.Add(checkIn))):
+		case <-time.After(askEvery):
 		}
+	}
+}
+
+// requested runs the scans that someone asked for. The control plane only says which scope: what may be touched is in the
+// signed scope, as for every scan.
+func (d *daemonRun) requested(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	requests, err := d.config.ScanRequests(ctx)
+	if err != nil {
+		if !d.askFail && ctx.Err() == nil {
+			d.log("Could not ask for requested scans: %v", err)
+		}
+		d.askFail = true
+		return
+	}
+	d.askFail = false
+	for _, r := range requests {
+		if ctx.Err() != nil {
+			return
+		}
+		if d.scope != "" && r.ScopeID != d.scope {
+			continue // for another runner
+		}
+		if err := d.config.TakeScan(ctx, r.ID); err != nil {
+			var api *link.APIError
+			if !errors.As(err, &api) || api.Status != http.StatusConflict {
+				d.log("Could not take a requested scan: %v", err)
+			}
+			continue
+		}
+		var problems []string
+		for _, m := range d.modules {
+			key := m + " " + r.ScopeID
+			j := d.jobs[key]
+			if j == nil {
+				j = &job{}
+				d.jobs[key] = j
+			}
+			j.next = time.Time{} // due now; the next one by itself is a full interval later
+			if err := d.handle(ctx, m, r.ScopeID, j, time.Now()); err != nil {
+				d.log("Requested scan, %s: %v", m, err)
+				problems = append(problems, m+": "+err.Error())
+			}
+		}
+		if ctx.Err() != nil {
+			problems = append(problems, "the runner was stopped")
+		}
+		// Also when the daemon is being stopped: otherwise the request looks busy for hours.
+		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		if err := d.config.FinishScan(end, r.ID, strings.Join(problems, "; ")); err != nil {
+			d.log("Could not report a requested scan: %v", err)
+		}
+		cancel()
 	}
 }
 

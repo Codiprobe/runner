@@ -296,6 +296,37 @@ func (c *Config) Heartbeat(ctx context.Context, version string, every time.Durat
 	return c.call(ctx, http.MethodPost, "/api/heartbeat", body, &out)
 }
 
+// ScanRequest is a scan that someone asked for in the dashboard or with the API.
+type ScanRequest struct {
+	ID      string `json:"id"`
+	ScopeID string `json:"scope_id"`
+}
+
+// ScanRequests lists the scans that wait for a runner. It says what to scan, never where: that is in the signed scope.
+func (c *Config) ScanRequests(ctx context.Context) ([]ScanRequest, error) {
+	var out struct {
+		Requests []ScanRequest `json:"requests"`
+	}
+	err := c.call(ctx, http.MethodGet, "/api/scan-requests", nil, &out)
+	return out.Requests, err
+}
+
+// TakeScan reserves a request for this runner. A 409 means that another runner has it.
+func (c *Config) TakeScan(ctx context.Context, id string) error {
+	var out struct{}
+	return c.call(ctx, http.MethodPost, "/api/scan-requests/"+url.PathEscape(id)+"/take", nil, &out)
+}
+
+// FinishScan says how it ended; an empty problem means that the results are uploaded.
+func (c *Config) FinishScan(ctx context.Context, id, problem string) error {
+	body, err := json.Marshal(map[string]string{"error": problem})
+	if err != nil {
+		return err
+	}
+	var out struct{}
+	return c.call(ctx, http.MethodPost, "/api/scan-requests/"+url.PathEscape(id)+"/finish", body, &out)
+}
+
 // SignedScope is a scope the control plane signed for this runner.
 type SignedScope struct {
 	ID      string

@@ -4,6 +4,11 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.9
+
+- `codiprobe daemon` asks every minute for scans that someone started in the dashboard or with the API, and runs them at once. It
+  still scans only what a signed scope lists, and reports how the scan ended.
+
 ## 0.1.0-rc.8
 
 - Test accounts must list their `hosts` (`host` or `host:port`); the proxy logs in as them only there. Answers to logged-in requests lose `Set-Cookie`.
