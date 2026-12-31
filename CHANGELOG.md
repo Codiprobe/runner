@@ -4,6 +4,16 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.10
+
+- `codiprobe live` sends the results of a live test to your dashboard, not only the counts: the addresses it asked for, the status each
+  test account got and what it means, and what was proven. Never the answers of your application, logins, values in the query of an address, or
+  the request log; a part of a path that looks like a token is cut short. Names and short codes in a path are sent.
+- `--counts-only` keeps the results on this machine. So does the setting of your workspace, and a server that doesn't ask for results.
+- The runner does not trust the engine with this: requests and accounts come from your own files, and statuses from the scope proxy.
+- A test account can carry a Codigate service token (`Codigate-Client-Id` and `Codigate-Client-Secret`), for an application behind Codigate.
+- No engine is published yet.
+
 ## 0.1.0-rc.9
 
 - `codiprobe daemon` asks every minute for scans that someone started in the dashboard or with the API, and runs them at once. It

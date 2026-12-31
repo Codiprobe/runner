@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -383,6 +384,8 @@ type SignedLive struct {
 	Version     int
 	ConfirmedBy string
 	StoppedAt   *time.Time // someone pressed stop in the dashboard
+	// Details is the setting of the workspace: whether results may be sent, or only counts. False when the server says nothing.
+	Details bool
 	live.Spec
 }
 
@@ -391,11 +394,16 @@ func (c *Config) Live(ctx context.Context, id string) (*SignedLive, error) {
 	var env struct {
 		Payload   []byte `json:"payload"`
 		Signature []byte `json:"signature"`
+		Details   bool   `json:"details"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/api/scopes/"+url.PathEscape(id)+"/live", nil, &env); err != nil {
 		return nil, err
 	}
-	return c.openLive(env.Payload, env.Signature, id, time.Now())
+	lv, err := c.openLive(env.Payload, env.Signature, id, time.Now())
+	if err == nil {
+		lv.Details = env.Details
+	}
+	return lv, err
 }
 
 func (c *Config) openLive(payload, signature []byte, id string, now time.Time) (*SignedLive, error) {
@@ -430,14 +438,31 @@ func (c *Config) openLive(payload, signature []byte, id string, now time.Time) (
 	return &SignedLive{ScopeID: p.ScopeID, Version: p.Version, ConfirmedBy: printable(p.ConfirmedBy), StoppedAt: p.StoppedAt, Spec: p.Live}, nil
 }
 
-// LiveRun reports the summary of a live run: counts and times only.
-func (c *Config) LiveRun(ctx context.Context, id string, s *live.Summary) error {
-	body, err := json.Marshal(s)
-	if err != nil {
-		return err
+// LiveRefKey is a key made from this runner's own secret, for live.RunConfig.
+func (c *Config) LiveRefKey() []byte {
+	mac := hmac.New(sha256.New, c.Seed)
+	mac.Write([]byte("codiprobe-live-ref-v1"))
+	return mac.Sum(nil)
+}
+
+// LiveRun reports a live run and returns where to see it: the counts and times, and with details also the results.
+func (c *Config) LiveRun(ctx context.Context, id string, s *live.Summary, details bool) (string, error) {
+	doc := struct {
+		*live.Summary
+		Results *live.Results `json:"results,omitempty"`
+	}{Summary: s}
+	if details {
+		doc.Results = s.Results
 	}
-	var out struct{}
-	return c.call(ctx, http.MethodPost, "/api/scopes/"+url.PathEscape(id)+"/live/runs", body, &out)
+	body, err := json.Marshal(doc)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		URL string `json:"url"`
+	}
+	err = c.call(ctx, http.MethodPost, "/api/scopes/"+url.PathEscape(id)+"/live/runs", body, &out)
+	return printable(out.URL), err
 }
 
 // Upload sends a result document and returns where to see it.

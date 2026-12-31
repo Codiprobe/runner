@@ -57,7 +57,7 @@ type Engine interface {
 	Name() string
 }
 
-// Summary is what a run reports to the control plane: counts and times, no request, answer or finding.
+// Summary is what a run always reports to the control plane: counts and times, no request, answer or finding.
 type Summary struct {
 	Version    int            `json:"version"` // of the live part
 	StartedAt  time.Time      `json:"started_at"`
@@ -67,6 +67,10 @@ type Summary struct {
 	EngineExit int            `json:"engine_exit"`
 	Findings   map[string]int `json:"findings"`
 	Totals
+
+	// Results are the details, nil when the engine left none. Whether they go to the dashboard is a choice, so they are not
+	// part of the summary itself (link.LiveRun).
+	Results *Results `json:"-"`
 }
 
 // RunConfig is one live run.
@@ -88,6 +92,8 @@ type RunConfig struct {
 	Input []byte
 	// Keep, when set, is a folder on this machine that gets a copy of what the engine wrote (its findings stay here).
 	Keep string
+	// RefKey is a secret of this runner that stays the same between runs, for the references in Results.
+	RefKey []byte
 }
 
 // Run starts the scope proxy on a socket in a new folder, the engine with only that folder, and stops both when the engine
@@ -163,6 +169,7 @@ func Run(ctx context.Context, rc RunConfig) (*Summary, error) {
 	}
 	sum.FinishedAt, sum.StopReason, sum.EngineExit, sum.Totals = time.Now().UTC().Truncate(time.Second), px.Stopped(), exit, px.Totals()
 	sum.Findings = readFindings(filepath.Join(dir, OutDir, SummaryFile))
+	sum.Results = readResults(filepath.Join(dir, OutDir, FindingsFile), px.AccountNames(), rc.Input, rc.RefKey, px.Status)
 	if rc.Keep != "" {
 		if err := keepOutput(filepath.Join(dir, OutDir), rc.Keep); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("copying the engine's output: %w", err))
@@ -199,13 +206,7 @@ func prepareDir(dir string, rc RunConfig, px *Proxy) error {
 // readFindings reads the engine's counts, keeping only known severities and sane numbers: the engine is not trusted.
 func readFindings(path string) map[string]int {
 	out := map[string]int{}
-	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() { // not a link the engine made to a file of this machine
-		return out
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) > 64<<10 {
-		return out
-	}
+	data := readRegular(path, 64<<10)
 	var s EngineSummary
 	if json.Unmarshal(data, &s) != nil {
 		return out
@@ -216,6 +217,18 @@ func readFindings(path string) map[string]int {
 		}
 	}
 	return out
+}
+
+// readRegular reads a file the engine wrote: nil when it is a link (it could point at a file of this machine) or too large.
+func readRegular(path string, most int64) []byte {
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || st.Size() > most {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
 // Docker runs the engine as a container with no network: the socket of the scope proxy is its only way out.

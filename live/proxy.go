@@ -8,6 +8,7 @@ package live
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,7 @@ type Proxy struct {
 	next     time.Time
 	interval time.Duration
 	accounts map[string]Account
+	seen     map[[32]byte]int // the last status the target gave, by askedKey
 }
 
 // New makes the proxy for one run. Every connection goes through the guard of the same scope.
@@ -154,6 +156,7 @@ func New(s *scope.Scope, p Policy, g *scope.Guard, log io.Writer) (*Proxy, error
 			if loggedIn(res.Request.Context()) {
 				res.Header.Del("Set-Cookie")
 			}
+			res.Header.Del(RefusedHeader) // only the proxy says this
 			px.answered(res.StatusCode >= 500)
 			return nil
 		},
@@ -223,7 +226,7 @@ func (px *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	account, err := px.login(r)
 	if err != nil {
 		px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Reason: err.Error(), Status: http.StatusBadRequest, Account: account})
-		http.Error(w, "Codiprobe scope proxy: "+err.Error(), http.StatusBadRequest)
+		refuse(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if account != "" {
@@ -237,13 +240,50 @@ func (px *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason != "" {
 		px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Reason: reason, Status: status, Account: account})
-		http.Error(w, "Codiprobe scope proxy: "+reason, status)
+		refuse(w, reason, status)
 		return
 	}
+	key := askedKey(r.Method, r.URL, account)
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 	px.forward.ServeHTTP(rec, r)
+	px.mu.Lock()
+	if px.seen == nil {
+		px.seen = map[[32]byte]int{}
+	}
+	if last, again := px.seen[key]; again && last/100 != rec.status/100 {
+		px.seen[key] = 0 // two kinds of answers to one request, perhaps by a header that the engine added: proves nothing
+	} else {
+		px.seen[key] = rec.status // no more of these than the budget of the run
+	}
+	px.mu.Unlock()
 	px.write(Entry{Time: start, Method: r.Method, URL: shown(r.URL), Allowed: true, Status: rec.status,
 		Duration: float64(px.now().Sub(start).Microseconds()) / 1000, Account: account})
+}
+
+// askedKey is one address asked as one account, as a hash: the address can hold a secret.
+func askedKey(method string, u *url.URL, account string) [32]byte {
+	return sha256.Sum256([]byte(method + "\n" + hostPort(u) + "\n" + u.RequestURI() + "\n" + account))
+}
+
+// Status is the last answer of the target to this request as this account ("" is without a login), or 0 when there was none or
+// when they differed in kind.
+func (px *Proxy) Status(method, address, account string) int {
+	u, err := url.Parse(address)
+	if err != nil {
+		return 0
+	}
+	px.mu.Lock()
+	defer px.mu.Unlock()
+	return px.seen[askedKey(method, u, account)]
+}
+
+// RefusedHeader marks an answer that the proxy gave itself. It is removed from the answers of a target, so an engine can
+// tell the two apart; the text of the answer proves nothing.
+const RefusedHeader = "Codiprobe-Refused"
+
+func refuse(w http.ResponseWriter, reason string, status int) {
+	w.Header().Set(RefusedHeader, "1")
+	http.Error(w, "Codiprobe scope proxy: "+reason, status)
 }
 
 // decide returns a status and a reason when the request must not go out, and counts it against the budget when it may.

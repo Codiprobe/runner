@@ -36,8 +36,9 @@ func loggedIn(ctx context.Context) bool { return ctx.Value(asAccount{}) != nil }
 
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// Only headers that carry a login, so a file can't make the proxy send something else.
-var accountHeaders = []string{"Authorization", "Cookie", "X-Api-Key", "X-Auth-Token"}
+// Only headers that carry a login, so a file can't make the proxy send something else. The Codigate pair is a service token:
+// it gets a test past the login that Codigate puts in front of an app.
+var accountHeaders = []string{"Authorization", "Cookie", "X-Api-Key", "X-Auth-Token", "Codigate-Client-Id", "Codigate-Client-Secret"}
 
 // ReadAccounts reads a local accounts file: {"a": {"headers": {"Cookie": "session=..."}}, "b": {...}}.
 func ReadAccounts(path string) (map[string]Account, error) {

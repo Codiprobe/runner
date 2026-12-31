@@ -103,9 +103,10 @@ func TestLoginAndSignedRequest(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		liveRun = nil
 		json.Unmarshal(body, &liveRun)
 		w.WriteHeader(http.StatusCreated)
-		io.WriteString(w, `{"id":"lrn_1"}`)
+		io.WriteString(w, `{"id":"lrn_1","url":"http://x/live/lrn_1"}`)
 	})
 	mux.HandleFunc("GET /api/scopes", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://127.0.0.1:1/", http.StatusFound)
@@ -134,9 +135,14 @@ func TestLoginAndSignedRequest(t *testing.T) {
 	if u, err := c.Upload(context.Background(), []byte(`{}`)); err != nil || u != "http://x/scan" {
 		t.Errorf("upload: %q, %v", u, err)
 	}
-	sum := &live.Summary{Version: 2, StopReason: "the engine finished", Findings: map[string]int{"high": 1}, Totals: live.Totals{Requests: 7}}
-	if err := c.LiveRun(context.Background(), "scp_1", sum); err != nil || liveRun["requests"] != 7.0 || liveRun["version"] != 2.0 {
-		t.Errorf("live run: %v, %v", liveRun, err)
+	sum := &live.Summary{Version: 2, StopReason: "the engine finished", Findings: map[string]int{"high": 1}, Totals: live.Totals{Requests: 7},
+		Results: &live.Results{Accounts: []string{"alice"}}}
+	u, err := c.LiveRun(context.Background(), "scp_1", sum, false)
+	if _, sent := liveRun["results"]; err != nil || sent || u != "http://x/live/lrn_1" || liveRun["requests"] != 7.0 || liveRun["version"] != 2.0 {
+		t.Errorf("live run, counts only: %v, %q, %v", liveRun, u, err)
+	}
+	if _, err := c.LiveRun(context.Background(), "scp_1", sum, true); err != nil || liveRun["results"] == nil || liveRun["requests"] != 7.0 {
+		t.Errorf("live run with results: %v, %v", liveRun, err)
 	}
 	var api *APIError
 	if _, err := c.Scopes(context.Background()); !errors.As(err, &api) || api.Status != http.StatusFound {

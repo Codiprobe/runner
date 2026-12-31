@@ -134,12 +134,12 @@ func (px *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason != "" {
 		px.write(Entry{Time: start, Method: http.MethodConnect, URL: "https://" + authority, Reason: reason, Status: status})
-		http.Error(w, "Codiprobe scope proxy: "+reason, status)
+		refuse(w, reason, status)
 		return
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "Codiprobe scope proxy: tunnels are not possible here", http.StatusInternalServerError)
+		refuse(w, "tunnels are not possible here", http.StatusInternalServerError)
 		return
 	}
 	conn, buf, err := hj.Hijack()
@@ -167,7 +167,7 @@ func (px *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 			if h, p, err := net.SplitHostPort(in.Host); in.Host != "" && !strings.EqualFold(in.Host, host) &&
 				(err != nil || !strings.EqualFold(h, host) || p != port) {
 				px.write(Entry{Time: px.now(), Method: in.Method, URL: "https://" + authority, Reason: "the Host header differs from the tunnel", Status: http.StatusMisdirectedRequest})
-				http.Error(w, "Codiprobe scope proxy: the Host header differs from the tunnel", http.StatusMisdirectedRequest)
+				refuse(w, "the Host header differs from the tunnel", http.StatusMisdirectedRequest)
 				return
 			}
 			in.URL.Scheme, in.URL.Host = "https", authority

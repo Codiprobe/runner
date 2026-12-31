@@ -215,6 +215,7 @@ func (rc RunConfig) run(t *testing.T) (*Summary, error) {
 // The engine names a test account; the proxy logs in as it. Its headers never reach the engine, the task or the log.
 func TestTestAccountsStayInTheRunner(t *testing.T) {
 	echo := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Gate", r.Header.Get("Codigate-Client-Id")+r.Header.Get("Codigate-Client-Secret"))
 		w.Header().Set("X-Seen", r.Header.Get("Cookie")+"|"+r.Header.Get("Authorization")+"|"+r.Header.Get(AccountHeader))
 		http.SetCookie(w, &http.Cookie{Name: "session", Value: "rotated"})
 	}))
@@ -232,14 +233,14 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 	}
 	here := []string{"127.0.0.1:" + strconv.Itoa(port)}
 	rc.Accounts = map[string]Account{"a": {Headers: map[string]string{"Cookie": "session=secret-a"}, Hosts: here},
-		"b": {Headers: map[string]string{"Authorization": "Bearer secret-b"}, Hosts: here},
+		"b": {Headers: map[string]string{"Authorization": "Bearer secret-b", "Codigate-Client-Id": "svc-b", "Codigate-Client-Secret": "secret-gate"}, Hosts: here},
 		"c": {Headers: map[string]string{"Cookie": "session=secret-c"}, Hosts: []string{"other.test"}},
 		"d": {Headers: map[string]string{"Cookie": "session=secret-d"}, Hosts: []string{"127.0.0.1"}}}
 	rc.Input = []byte(`{"requests":[]}`)
 	var log strings.Builder
 	rc.Log = &log
 	rc.Keep = t.TempDir()
-	var seen []string
+	var seen, gate []string
 	var folder []string
 	rc.Engine = fakeEngine(func(ctx context.Context, dir string) (int, error) {
 		entries, _ := os.ReadDir(dir)
@@ -256,6 +257,9 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 			req, _ := http.NewRequest("GET", "https://"+echo.Listener.Addr().String()+"/orders/1", nil)
 			req.Header.Set("Cookie", "made-up=1")
 			if as != "" {
+				req.Header.Set("Codigate-Client-Id", "made-up") // never next to an account's own login
+			}
+			if as != "" {
 				req.Header.Set(AccountHeader, as)
 			}
 			res, err := c.Do(req)
@@ -264,6 +268,7 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 			}
 			res.Body.Close()
 			seen = append(seen, strconv.Itoa(res.StatusCode)+" "+res.Header.Get("X-Seen")+" "+res.Header.Get("Set-Cookie"))
+			gate = append(gate, res.Header.Get("X-Gate"))
 		}
 		os.Symlink("/etc/passwd", filepath.Join(dir, OutDir, "link"))
 		return 0, os.WriteFile(filepath.Join(dir, OutDir, "findings.json"), []byte(`[]`), 0o600)
@@ -275,6 +280,9 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 	want := []string{"200 session=secret-a|| ", "200 |Bearer secret-b| ", "200 made-up=1|| session=rotated", "400  ", "400  ", "400  "}
 	if !slices.Equal(seen, want) {
 		t.Errorf("seen %q, want %q", seen, want)
+	}
+	if !slices.Equal(gate, []string{"", "svc-bsecret-gate", "", "", "", ""}) {
+		t.Errorf("service token seen %q: only account b has one", gate)
 	}
 	if !slices.Contains(folder, InputFile) {
 		t.Errorf("no input file: %v", folder)

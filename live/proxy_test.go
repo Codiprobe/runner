@@ -92,6 +92,21 @@ func TestAllowsOnlyTheScope(t *testing.T) {
 	}
 }
 
+func TestStatusIsWhatTheTargetGave(t *testing.T) {
+	px, tg, _ := setup(t, Policy{})
+	send(px, "GET", tg.url("/orders/1?id=2"))
+	if a, b, c := px.Status("GET", tg.url("/orders/1?id=2"), ""), px.Status("GET", tg.url("/orders/1?id=3"), ""), px.Status("GET", tg.url("/orders/1?id=2"), "bob"); a != 200 || b != 0 || c != 0 {
+		t.Errorf("%d %d %d", a, b, c)
+	}
+	for _, code := range []int32{412, 412, 200} { // another kind of answer to the same request: neither counts, also not later
+		tg.code.Store(code)
+		send(px, "GET", tg.url("/orders/1?id=2"))
+		if got := px.Status("GET", tg.url("/orders/1?id=2"), ""); got != 0 {
+			t.Errorf("after %d: %d", code, got)
+		}
+	}
+}
+
 func TestWritesNeedARule(t *testing.T) {
 	px, tg, _ := setup(t, Policy{Writes: []Write{{Methods: []string{"POST", "DELETE"}, Prefix: "/api/test/"}}})
 	cases := map[string]int{

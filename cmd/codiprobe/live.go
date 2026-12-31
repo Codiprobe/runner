@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,9 +18,10 @@ import (
 
 // liveTest runs a live test of a scope: only with a live part that a person confirmed in the dashboard, only in its window,
 // and only through the scope proxy. The engine runs in a container with no network. The requests stay in a local log; the
-// control plane gets the counts.
+// dashboard gets the results (live.Results), or only the counts when the workspace or --counts-only says so.
 func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	var scopeID, engine, dir, accountsFile, inputFile string
+	var countsOnly bool
 	var o options
 	err := parse("live", args, out, func(fs *flag.FlagSet) {
 		fs.StringVar(&scopeID, "scope", "", "")
@@ -27,6 +29,7 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 		fs.StringVar(&dir, "out", "", "")
 		fs.StringVar(&accountsFile, "accounts", "", "")
 		fs.StringVar(&inputFile, "input", "", "")
+		fs.BoolVar(&countsOnly, "counts-only", false, "")
 		o.define(fs)
 	})
 	switch {
@@ -82,7 +85,7 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintln(out, "Stop it with Ctrl-C here, or with Stop live test in the dashboard.")
 	sum, runErr := live.Run(ctx, live.RunConfig{
 		Scope: signed.Scope, Spec: lv.Spec, Version: lv.Version, Guard: o.guard(signed.Scope), Log: logFile,
-		Engine: live.Docker{Image: engine}, Accounts: accounts, Input: input, Keep: filepath.Join(dir, "engine"),
+		Engine: live.Docker{Image: engine}, Accounts: accounts, Input: input, Keep: filepath.Join(dir, "engine"), RefKey: c.LiveRefKey(),
 		Check: func(ctx context.Context) (string, error) { return stillAllowed(ctx, c, scopeID, lv.Version) },
 	})
 	if sum == nil {
@@ -94,15 +97,44 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Stopped: %s. %d requests, %d refused by the proxy, %d server errors. Log: %s\n",
 		sum.StopReason, sum.Requests, sum.Refused, sum.ServerErrors, logPath)
-	fmt.Fprintf(out, "The engine's own output (its findings, which stay on this machine): %s\n", filepath.Join(dir, "engine"))
+	fmt.Fprintf(out, "The full report on this machine: %s\n", filepath.Join(dir, "engine"))
 	// Report even after an interrupt: the dashboard should know a run happened.
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	if err := c.LiveRun(uctx, scopeID, sum); err != nil {
-		return errors.Join(runErr, fmt.Errorf("the summary was not reported: %w (it is in %s)", err, dir))
+	details, why := sendDetails(uctx, c, scopeID, sum, countsOnly)
+	where, err := c.LiveRun(uctx, scopeID, sum, details)
+	var refused *link.APIError
+	if details && errors.As(err, &refused) && refused.Status == http.StatusUnprocessableEntity { // the run itself must always be known
+		details, why = false, "it refused the results ("+refused.Message+")"
+		where, err = c.LiveRun(uctx, scopeID, sum, false)
 	}
-	fmt.Fprintln(out, "Reported the summary to the dashboard.")
+	if err != nil {
+		return errors.Join(runErr, fmt.Errorf("the run was not reported: %w (everything is in %s)", err, dir))
+	}
+	if details {
+		fmt.Fprintf(out, "Sent the results to the dashboard, without answers, logins or values in addresses: %s\n", where)
+	} else {
+		fmt.Fprintf(out, "Sent only the counts to the dashboard, because %s: %s\n", why, where)
+	}
 	return runErr
+}
+
+// sendDetails says whether the results may go to the dashboard, and why not. It asks again after the run: an admin can have
+// switched to counts only while it ran.
+func sendDetails(ctx context.Context, c *link.Config, id string, sum *live.Summary, countsOnly bool) (bool, string) {
+	if countsOnly {
+		return false, "of --counts-only"
+	}
+	if sum.Results == nil {
+		return false, "the engine left no results"
+	}
+	switch lv, err := c.Live(ctx, id); {
+	case err != nil:
+		return false, "the setting of the workspace could not be read (" + err.Error() + ")"
+	case !lv.Details:
+		return false, "the workspace is set to counts only"
+	}
+	return true, ""
 }
 
 // stillAllowed asks the control plane whether the run may go on.
