@@ -4,6 +4,36 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.12
+
+- New command `codiprobe access`: checks who can see what in an application on this machine, over `http://` or `https://`, without a workspace. It
+  sends every request of your file as its owner, as every other test account and without a login, and writes a report. It refuses every
+  address that is not this machine, also when a name points somewhere else, and uploads nothing. No engine is published yet.
+  It takes `localhost`, names under `.localhost` and `.test`, and loopback addresses.
+- `codiprobe access` has exit codes for a pipeline (0 all tested and nothing found, 1 it did not run, 3 something found, 4 not everything was tested, or answers need a look by hand) and `--json`.
+- New command `codiprobe mcp`: the same check for an AI agent on this machine. The agent can start it and read the result, but gets no logins and can't choose an address.
+- `codiprobe live` hands the engine the permit of the control plane: a licensed engine needs it for any host but your own machine.
+- New command `codiprobe import openapi`: a draft of those requests from an OpenAPI 3 description. It never guesses whose record an address is, copies
+  no example values, ignores the servers in the file and fetches nothing. `access` and `live` refuse a draft with blanks.
+- Requests can say what is correct: `public`, `allowed` and `personal`. Such an answer is shown in the grid and not reported.
+- One server can no longer spoil or hold up the scan of the others. At most 16 addresses of a name are used (the result says how many were
+  left out, and is not complete then), a server that answers slowly ends its own measurement, and what a server can put into the result has a size: certificates,
+  SSH algorithm names, cookie names, error texts and lines of files.
+- A crash on 32-bit ARM with a malformed SSH answer, and a scan that could not be written because of a certificate date in the year 10000, are fixed.
+- A name that points to this machine or to a link-local address (such as the metadata service of a cloud) is refused: list the address itself.
+  Private addresses of a name that also has public ones are left out. **A name with only private addresses is refused too, unless the scope marks it:**
+  "Private address" in the dashboard, `internal: true` in a scope file. A target marked internal no longer reaches a public address through
+  NAT64 or a tunnel.
+- The daemon says at its check-in which modules it runs, so the dashboard can tell you when one of them never gives a result.
+- `--deny` understands `::ffff:10.0.0.0/104`. A token in the path of a Git remote is removed.
+- `codiprobe import openapi` stops after 20 seconds, and with Ctrl-C.
+- Live tests: the scope proxy also judges what can make a server see another request than the proxy did. It removes headers such as
+  `X-HTTP-Method-Override`, `X-Original-URL` and `X-Host`, and refuses a `_method` field, parameters (`;`) and double encoding in a path where only some methods
+  are allowed. It drops headers after a body. No request goes out after a stop, also not one that waited. A target that no longer answers stops the run.
+- Live tests: an answer to a test account loses every header that can hold a new login. The engine's output on the screen starts with `engine:`, and
+  a run stops when the engine writes more than 200 MB or keeps asking for what is not allowed. The counts sent to the dashboard come from the results the runner checked.
+- `codiprobe live` says for which test accounts nothing shows that the login works. A request counts as tested only when its owner got an answer.
+
 ## 0.1.0-rc.11
 
 - The same runner as 0.1.0-rc.10, of which only the image was published: GitHub refused to sign its SBOM. The SBOM now has a serial number, made

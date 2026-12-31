@@ -130,7 +130,7 @@ func (c *Checker) host(ctx context.Context, eps []scope.Endpoint, listed []int, 
 	if err != nil || len(addrs) == 0 {
 		r.Status, r.Error = "error", "the name does not resolve"
 		if err != nil {
-			r.Error = err.Error()
+			r.Error = result.Clean(err.Error(), 500)
 		}
 		return r
 	}

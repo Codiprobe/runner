@@ -141,7 +141,7 @@ func (d *daemonRun) requested(ctx context.Context) {
 // round checks in, scans what is due and uploads what is waiting. An error is logged and never ends the daemon: the next
 // round tries again, also when the runner was revoked or a proxy in between refused the request.
 func (d *daemonRun) round(ctx context.Context, now time.Time) {
-	if err := d.config.Heartbeat(ctx, version, d.every); err != nil {
+	if err := d.config.Heartbeat(ctx, version, d.every, d.modules); err != nil {
 		d.log("Could not check in: %v", err)
 	}
 	scopes := []link.ScopeInfo{{ID: d.scope, Name: d.scope}}

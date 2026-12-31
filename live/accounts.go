@@ -1,7 +1,6 @@
 package live
 
 import (
-	"context"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -28,11 +27,6 @@ type Account struct {
 	// a login for one application never goes to another host or port of the scope.
 	Hosts []string `json:"hosts"`
 }
-
-// asAccount marks a request that the proxy sent as a test account, so that its answer loses the account's new cookies.
-type asAccount struct{}
-
-func loggedIn(ctx context.Context) bool { return ctx.Value(asAccount{}) != nil }
 
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
@@ -84,7 +78,7 @@ func checkAccounts(a map[string]Account) error {
 // TrustRoots makes the proxy trust these certificate authorities for the target, instead of the system's: for a staging
 // server with its own CA.
 func (px *Proxy) TrustRoots(pool *x509.CertPool) {
-	px.forward.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+	px.transport.TLSClientConfig.RootCAs = pool
 }
 
 // SetAccounts gives the proxy the test accounts it may log in as.
@@ -112,11 +106,18 @@ func (px *Proxy) AccountNames() []string {
 
 // login takes the account header off a request and puts that account's headers on. Without the header, the request goes as
 // the engine made it, but never with the headers of an account (so a guess can't pass as a login). An answer to a logged-in
-// request loses its Set-Cookie headers (see the proxy's ModifyResponse), so that a new session doesn't reach the engine; a
-// page that shows the request's own headers still can.
+// request loses the headers that can hold a new login (see the proxy's ModifyResponse); a page that shows the request's own
+// headers still can. Headers that can change what the proxy judges are removed from every request.
 func (px *Proxy) login(r *http.Request) (string, error) {
 	name := r.Header.Get(AccountHeader)
 	r.Header.Del(AccountHeader)
+	r.Header.Del("Connection") // it can name headers to remove, such as the login added below
+	r.Header.Del("Upgrade")    // after it, nothing is a request any more
+	for h := range r.Header {
+		if misleading(h) {
+			delete(r.Header, h)
+		}
+	}
 	if name == "" {
 		return "", nil
 	}
@@ -126,7 +127,7 @@ func (px *Proxy) login(r *http.Request) (string, error) {
 	if !ok {
 		return name, errors.New("unknown test account " + name)
 	}
-	if to := endpoint(r.URL.Host); !slices.ContainsFunc(acc.Hosts, func(h string) bool { return endpoint(h) == to }) {
+	if to := hostPort(r.URL); !slices.ContainsFunc(acc.Hosts, func(h string) bool { return endpoint(h) == to }) {
 		return name, errors.New("test account " + name + " is not for " + to)
 	}
 	for _, h := range accountHeaders {

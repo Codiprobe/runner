@@ -165,3 +165,20 @@ func TestExposedStops(t *testing.T) {
 		t.Errorf("%d requests while refused", n)
 	}
 }
+
+func TestRedactKeepsLinesShortAndTokensOut(t *testing.T) {
+	const token = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+	lines, secrets := redact("#" + strings.Repeat("\t", 5000) + "export   APP_ENV=production\n[remote \"origin\"]\nurl = https://git.example.com/" + token + "/shop.git\nurl = git@git.example.com:" + token + "/shop.git\nurl = https://git.example.com/9f8b2c1d-4e5f-4a6b-8c7d-0e1f2a3b4c5d/shop.git\nurl = git@git.example.com:acme/shop-2026-summer-campaign.git")
+	var text []string
+	for _, l := range lines {
+		if len(l.Text) > maxLine {
+			t.Errorf("a line of %d characters", len(l.Text))
+		}
+		text = append(text, l.Text)
+	}
+	got := strings.Join(text, "\n")
+	want := "# export APP_ENV=production\n[remote \"origin\"]\nurl=https://git.example.com/[removed]\nurl=git@git.example.com:[removed]\nurl=https://git.example.com/[removed]\nurl=git@git.example.com:acme/shop-2026-summer-campaign.git"
+	if got != want || len(secrets) != 3 {
+		t.Errorf("got %q and %v", got, secrets)
+	}
+}

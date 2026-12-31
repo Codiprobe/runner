@@ -30,9 +30,10 @@ func TestDaemonRounds(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/heartbeat", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Every int `json:"every_seconds"`
+			Every   int      `json:"every_seconds"`
+			Modules []string `json:"modules"`
 		}
-		if json.NewDecoder(r.Body).Decode(&b) != nil || b.Every != 7200 {
+		if json.NewDecoder(r.Body).Decode(&b) != nil || b.Every != 7200 || len(b.Modules) == 0 {
 			t.Errorf("heartbeat: %+v", b)
 		}
 		beats++

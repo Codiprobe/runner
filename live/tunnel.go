@@ -170,6 +170,11 @@ func (px *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 				refuse(w, "the Host header differs from the tunnel", http.StatusMisdirectedRequest)
 				return
 			}
+			if in.URL.Host != "" { // a tunnel has paths only
+				px.write(Entry{Time: px.now(), Method: in.Method, URL: "https://" + authority, Reason: "a full address inside a tunnel", Status: http.StatusBadRequest})
+				refuse(w, "a full address inside a tunnel", http.StatusBadRequest)
+				return
+			}
 			in.URL.Scheme, in.URL.Host = "https", authority
 			px.ServeHTTP(w, in)
 		}),
@@ -191,7 +196,7 @@ func (px *Proxy) admit(target string) (int, string) {
 	case now.Before(px.policy.From) || !now.Before(px.policy.Until):
 		return http.StatusForbidden, "outside the time window of the scope"
 	}
-	if _, ok := px.endpoints[target]; !ok {
+	if e, ok := px.endpoints[target]; !ok || scheme(e) != "https" {
 		return http.StatusForbidden, target + " is not in the scope"
 	}
 	return 0, ""

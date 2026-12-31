@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,5 +102,69 @@ func TestReadResults(t *testing.T) {
 	}
 	if readResults(path, []string{"alice", "bob"}, input, []byte("key"), seen) != nil {
 		t.Error("followed a link")
+	}
+}
+
+// An engine can't hide a problem as "allowed": only the customer's input can, for the accounts it names.
+func TestAllowedNeedsTheCustomersMark(t *testing.T) {
+	personal := readResultsOf(t, "personal", `,"personal":true`)
+	if want := []string{"unclear", "personal", "personal", "unclear"}; !slices.Equal(personal, want) {
+		t.Errorf("personal: %v", personal)
+	}
+	if got := readResultsOf(t, "personal", `,"public":true,"allowed":["b"]`); slices.Contains(got, "personal") {
+		t.Errorf("personal without the mark: %v", got)
+	}
+	if got := readResultsOf(t, "owner", ""); !slices.Equal(got, []string{"owner", "unclear", "unclear", "unclear"}) {
+		t.Errorf("more than one owner: %v", got)
+	}
+	const cells = `"cells":[{"as":"a","verdict":"allowed"},{"as":"b","verdict":"allowed"},{"as":"c","verdict":"allowed"},{"as":"","verdict":"allowed"}]`
+	for mark, want := range map[string][]string{
+		``:                                 {"unclear", "unclear", "unclear", "unclear"},
+		`,"public":true`:                   {"unclear", "allowed", "allowed", "allowed"},
+		`,"allowed":["b",""]`:              {"unclear", "allowed", "unclear", "unclear"},
+		`,"personal":true`:                 {"unclear", "unclear", "unclear", "unclear"}, // that is another word
+		`,"personal":false,"allowed":null`: {"unclear", "unclear", "unclear", "unclear"},
+	} {
+		path := filepath.Join(t.TempDir(), FindingsFile)
+		if err := os.WriteFile(path, []byte(`{"grid":[{"method":"GET","url":"https://a.test/x","owner":"a","public":true,`+cells+`}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for status, ok := range map[int]bool{200: true, 403: false, 302: false} {
+			res := readResults(path, []string{"a", "b", "c"}, []byte(`{"requests":[{"url":"https://a.test/x","owner":"a"`+mark+`}]}`), nil, func(string, string, string) int { return status })
+			var got []string
+			for _, c := range res.Grid[0].Cells {
+				got = append(got, c.Verdict)
+			}
+			if ok && !slices.Equal(got, want) || !ok && slices.Contains(got, "allowed") {
+				t.Errorf("%q, status %d: %v", mark, status, got)
+			}
+		}
+	}
+}
+
+// readResultsOf gives the verdicts that are left when an engine says one word for every account.
+func readResultsOf(t *testing.T, verdict, mark string) (got []string) {
+	path := filepath.Join(t.TempDir(), FindingsFile)
+	var cells []string
+	for _, as := range []string{"a", "b", "c", ""} {
+		cells = append(cells, `{"as":"`+as+`","verdict":"`+verdict+`"}`)
+	}
+	if err := os.WriteFile(path, []byte(`{"grid":[{"method":"GET","url":"https://a.test/x","owner":"a","cells":[`+strings.Join(cells, ",")+`]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := readResults(path, []string{"a", "b", "c"}, []byte(`{"requests":[{"url":"https://a.test/x","owner":"a"`+mark+`}]}`), nil, func(string, string, string) int { return 200 })
+	for _, c := range res.Grid[0].Cells {
+		got = append(got, c.Verdict)
+	}
+	return got
+}
+
+// Only the owner's own answer makes a request tested, whatever the engine calls it.
+func TestTestedNeedsTheOwnersAnswer(t *testing.T) {
+	for verdict, status := range map[string]int{"refused": 403, "owner": 403, "same": 200, "not_tested": 0} {
+		r := Results{Accounts: []string{"a", "b"}, Grid: []ResultRow{{Owner: "a", Cells: []ResultCell{{verdict, status}, {"refused", 403}, {"refused", 401}}}}}
+		if r.Tested() != 0 {
+			t.Errorf("%s with %d counts as tested", verdict, status)
+		}
 	}
 }

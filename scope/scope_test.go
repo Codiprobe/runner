@@ -122,7 +122,7 @@ func TestAddressRules(t *testing.T) {
 		ok       bool
 	}{
 		{"default public", false, &Guard{}, public, true},
-		{"default private", false, &Guard{}, private, true},
+		{"default private", false, &Guard{}, private, false},
 		{"internal, private", true, &Guard{}, private, true},
 		{"internal, public", true, &Guard{}, public, false},
 		{"public only, public", false, &Guard{PublicOnly: true}, public, true},
@@ -198,5 +198,75 @@ func TestCheckPorts(t *testing.T) {
 	off, _ := Parse([]byte(head + "targets:\n  - {host: www.example.com, ports: [443]}\n"))
 	if off.PortChecks() != nil {
 		t.Fatal("port checks without check_ports")
+	}
+}
+
+func TestLoopbackOnlyJudgesTheAddressNotTheName(t *testing.T) {
+	s := &Scope{Rate: Rate{ConnectionsPerSecond: 50}, Targets: []Target{{Host: "app.test", Internal: true, Ports: []Port{{Number: 9, Protocol: HTTP}}}}}
+	g := NewGuard(s)
+	g.LoopbackOnly = true
+	for _, a := range []string{"10.0.0.1", "8.8.8.8", "0.0.0.0", "::", "fe80::1", "fd00::1"} {
+		addr := netip.MustParseAddr(a)
+		g.resolved["app.test"] = []netip.Addr{addr}
+		if _, err := g.Dial(t.Context(), s.Endpoints()[0], addr, time.Second); !errors.Is(err, ErrOutOfScope) {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+	if _, err := Parse([]byte("version: 1\nname: x\nauthorized_by: a\nauthorized_at: 2026-12-31\ntargets: [{host: a.test, ports: [{port: 80, protocol: http}]}]\n")); err == nil {
+		t.Error("plain HTTP in a scope file")
+	}
+}
+
+func TestWhereANameMayPoint(t *testing.T) {
+	for _, c := range []struct {
+		host, addr string
+		internal   bool
+		ok         bool
+	}{
+		{"shop.test", "93.184.216.34", false, true},
+		{"shop.test", "10.0.0.5", false, false}, // split DNS: only when the scope says so
+		{"shop.test", "10.0.0.5", true, true},
+		{"shop.test", "fd00::5", false, false},
+		{"shop.test", "100.64.0.1", false, false},
+		{"shop.test", "64:ff9b::a00:1", false, false},
+		{"10.0.0.5", "10.0.0.5", false, true}, // the address itself is listed
+		{"shop.test", "127.0.0.1", false, false},
+		{"shop.test", "::1", false, false},
+		{"shop.test", "169.254.169.254", false, false},
+		{"shop.test", "64:ff9b::a9fe:a9fe", false, false}, // the same through NAT64
+		{"shop.test", "64:ff9b::5db8:d822", false, true},  // a public address on a network with only IPv6
+		{"shop.test", "0.0.0.0", false, false},
+		{"shop.test", "fd00:ec2::254", false, false},
+		{"shop.test", "100.100.100.200", false, false},
+		{"localhost", "127.0.0.1", false, true},
+		{"127.0.0.1", "127.0.0.1", false, true},
+		{"db.internal", "10.0.0.5", true, true},
+		{"db.internal", "fd00::5", true, true},
+		{"db.internal", "127.0.0.1", true, false},
+		{"db.internal", "93.184.216.34", true, false},
+		{"db.internal", "64:ff9b::5db8:d822", true, false},
+		{"db.internal", "2002:5db8:d822::1", true, false},
+		{"db.internal", "2001:0:1::1", true, false},
+	} {
+		g := &Guard{}
+		if err := g.checkAddress(Endpoint{Host: c.host, Internal: c.internal}, netip.MustParseAddr(c.addr)); (err == nil) != c.ok {
+			t.Errorf("%s at %s (internal %v): %v", c.host, c.addr, c.internal, err)
+		}
+	}
+}
+
+func TestAddressesOfAName(t *testing.T) {
+	s := &Scope{Rate: Rate{ConnectionsPerSecond: 1}, Targets: []Target{{Host: "many.test", Ports: []Port{{443, TLS}}}, {Host: "mixed.test", Ports: []Port{{443, TLS}}}}}
+	g := NewGuard(s)
+	many, mixed := s.Endpoints()[0], s.Endpoints()[1]
+	for i := range byte(20) {
+		g.resolved["many.test"] = append(g.resolved["many.test"], netip.AddrFrom4([4]byte{93, 184, 216, i}))
+	}
+	if a, err := g.Addresses(context.Background(), many); err != nil || len(a) != MaxAddresses || g.LeftOut(many) != 20-MaxAddresses {
+		t.Errorf("%d addresses, %d left out, %v", len(a), g.LeftOut(many), err)
+	}
+	g.resolved["mixed.test"] = []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("64:ff9b::a00:1"), netip.MustParseAddr("93.184.216.34")}
+	if a, _ := g.Addresses(context.Background(), mixed); len(a) != 1 || a[0].String() != "93.184.216.34" {
+		t.Errorf("a private address next to a public one: %v", a)
 	}
 }

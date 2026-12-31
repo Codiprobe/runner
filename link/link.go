@@ -287,9 +287,9 @@ func (c *Config) Scopes(ctx context.Context) ([]ScopeInfo, error) {
 	return out.Scopes, err
 }
 
-// Heartbeat says that this runner is alive and how often it scans by itself.
-func (c *Config) Heartbeat(ctx context.Context, version string, every time.Duration) error {
-	body, err := json.Marshal(map[string]any{"version": version, "every_seconds": int(every.Seconds())})
+// Heartbeat says that this runner is alive and how often it scans what by itself.
+func (c *Config) Heartbeat(ctx context.Context, version string, every time.Duration, modules []string) error {
+	body, err := json.Marshal(map[string]any{"version": version, "every_seconds": int(every.Seconds()), "modules": modules})
 	if err != nil {
 		return err
 	}
@@ -386,22 +386,25 @@ type SignedLive struct {
 	StoppedAt   *time.Time // someone pressed stop in the dashboard
 	// Details is the setting of the workspace: whether results may be sent, or only counts. False when the server says nothing.
 	Details bool
+	// Permit is for a licensed engine: signed by the control plane, passed on as it is. Empty when the server gave none.
+	Permit []byte
 	live.Spec
 }
 
 // Live downloads the live part of a scope. A runner asks for it before a live run and keeps asking during it.
 func (c *Config) Live(ctx context.Context, id string) (*SignedLive, error) {
 	var env struct {
-		Payload   []byte `json:"payload"`
-		Signature []byte `json:"signature"`
-		Details   bool   `json:"details"`
+		Payload   []byte          `json:"payload"`
+		Signature []byte          `json:"signature"`
+		Details   bool            `json:"details"`
+		Permit    json.RawMessage `json:"permit"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/api/scopes/"+url.PathEscape(id)+"/live", nil, &env); err != nil {
 		return nil, err
 	}
 	lv, err := c.openLive(env.Payload, env.Signature, id, time.Now())
 	if err == nil {
-		lv.Details = env.Details
+		lv.Details, lv.Permit = env.Details, env.Permit
 	}
 	return lv, err
 }

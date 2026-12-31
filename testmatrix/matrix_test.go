@@ -68,7 +68,7 @@ func TestMatrix(t *testing.T) {
 	oracle := readOracle(t)
 	yaml := "version: 1\nname: matrix\nauthorized_by: test\nauthorized_at: 2026-12-16\nrate: {connections_per_second: 50}\ntargets:\n"
 	for _, c := range cases {
-		yaml += fmt.Sprintf("  - {host: %s.test, ports: [%d]}\n", c.name, c.port)
+		yaml += fmt.Sprintf("  - {host: %s.test, internal: true, ports: [%d]}\n", c.name, c.port)
 	}
 	s, err := scope.Parse([]byte(yaml))
 	if err != nil {
@@ -130,7 +130,7 @@ func TestMatrix(t *testing.T) {
 
 // Two servers behind one name must give two results, not one verdict that depends on which one answered.
 func TestTwoServersBehindOneName(t *testing.T) {
-	s, err := scope.Parse([]byte("version: 1\nname: two\nauthorized_by: test\nauthorized_at: 2026-12-16\nrate: {connections_per_second: 50}\ntargets:\n  - {host: two.test, ports: [443]}\n"))
+	s, err := scope.Parse([]byte("version: 1\nname: two\nauthorized_by: test\nauthorized_at: 2026-12-16\nrate: {connections_per_second: 50}\ntargets:\n  - {host: two.test, internal: true, ports: [443]}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

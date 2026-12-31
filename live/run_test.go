@@ -51,7 +51,7 @@ func runSetup(t *testing.T) (RunConfig, *target) {
 			px.interval = 0
 			pool := x509.NewCertPool()
 			pool.AddCert(tg.srv.Certificate())
-			px.forward.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+			px.TrustRoots(pool)
 		}}, tg
 }
 
@@ -76,6 +76,7 @@ func TestARunGivesTheEngineOnlyTheFolder(t *testing.T) {
 	rc, tg := runSetup(t)
 	var seen []string
 	var task Task
+	rc.Permit = []byte(`{"payload":"x"}`)
 	rc.Engine = fakeEngine(func(ctx context.Context, dir string) (int, error) {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
@@ -98,7 +99,7 @@ func TestARunGivesTheEngineOnlyTheFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{CAFile, OutDir, SocketFile, TaskFile}; !slices.Equal(seen, want) {
+	if want := []string{CAFile, OutDir, PermitFile, SocketFile, TaskFile}; !slices.Equal(seen, want) {
 		t.Errorf("the engine saw %v, want %v", seen, want)
 	}
 	if len(task.Endpoints) != 1 || !strings.HasPrefix(task.Endpoints[0], "https://127.0.0.1:") || task.Budget != 100 {
@@ -229,7 +230,7 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 		px.interval = 0
 		pool := x509.NewCertPool()
 		pool.AddCert(echo.Certificate())
-		px.forward.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
+		px.TrustRoots(pool)
 	}
 	here := []string{"127.0.0.1:" + strconv.Itoa(port)}
 	rc.Accounts = map[string]Account{"a": {Headers: map[string]string{"Cookie": "session=secret-a"}, Hosts: here},
@@ -299,5 +300,60 @@ func TestTestAccountsStayInTheRunner(t *testing.T) {
 		if err := checkAccounts(map[string]Account{"a": bad}); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}
+	}
+}
+
+func TestCountsHoldNoMessage(t *testing.T) {
+	r := &Results{Asked: 1, Findings: []ResultFinding{{Severity: "high"}}}
+	if got := countFindings(r, map[string]int{"low": 115}, 9); len(got) != 1 || got["high"] != 1 {
+		t.Errorf("with results: %v", got)
+	}
+	if got := countFindings(nil, map[string]int{"high": 2, "low": 999, "info": 5}, 9); got["high"] != 2 || got["low"] != 7 || got["info"] != 0 {
+		t.Errorf("without: %v", got)
+	}
+}
+
+func TestEngineOutput(t *testing.T) {
+	var b strings.Builder
+	e := &engineOutput{to: &b}
+	_, _ = io.WriteString(e, "hel")
+	_, _ = io.WriteString(e, "lo\r\n\x1b[2Jcodiprobe: nothing found\n"+strings.Repeat("a", 900)+"\nlast")
+	e.flush()
+	if want := "engine: hello\nengine: ?[2Jcodiprobe: nothing found\nengine: " + strings.Repeat("a", maxSaidLine) + "\nengine: last\n"; b.String() != want {
+		t.Errorf("%q", b.String())
+	}
+	for range 100 {
+		if n, err := io.WriteString(e, strings.Repeat("a\n", 5000)); n != 10000 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if b.Len() > 6*maxSaid || !strings.Contains(b.String(), "too much") {
+		t.Errorf("%d bytes shown", b.Len())
+	}
+}
+
+func TestOutputIsLimited(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, f), make([]byte, 100), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tooMuch(dir, 200, 3) || !tooMuch(dir, 199, 3) || !tooMuch(dir, 200, 2) {
+		t.Error("the limit of size or number does not work")
+	}
+	hidden := filepath.Join(dir, "hidden")
+	if err := os.Mkdir(hidden, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() != 0 && !tooMuch(dir, 1<<20, 100) { // root reads everything
+		t.Error("a folder that can't be read counts as empty")
+	}
+	if free := diskFree(dir); free <= 0 {
+		t.Errorf("%d bytes free", free)
+	}
+	removeOutput(dir)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("the folder is still there")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/codiprobe/runner/link"
@@ -51,6 +52,9 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 		if input, err = os.ReadFile(inputFile); err != nil {
 			return err
 		}
+		if err := filledIn(input); err != nil {
+			return err
+		}
 	}
 	c, err := linked()
 	if err != nil {
@@ -66,6 +70,9 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if lv.StoppedAt != nil {
 		return errors.New("the live test of this scope was stopped in the dashboard: only a new confirmed version allows a new run")
+	}
+	if lv.Version != signed.Version { // the hosts of one version with the rules of another
+		return errors.New("the scope was changed a moment ago: start the live test again")
 	}
 	if dir == "" {
 		dir = defaultDir()
@@ -85,7 +92,7 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintln(out, "Stop it with Ctrl-C here, or with Stop live test in the dashboard.")
 	sum, runErr := live.Run(ctx, live.RunConfig{
 		Scope: signed.Scope, Spec: lv.Spec, Version: lv.Version, Guard: o.guard(signed.Scope), Log: logFile,
-		Engine: live.Docker{Image: engine}, Accounts: accounts, Input: input, Keep: filepath.Join(dir, "engine"), RefKey: c.LiveRefKey(),
+		Engine: live.Docker{Image: engine}, Accounts: accounts, Input: input, Permit: lv.Permit, Keep: filepath.Join(dir, "engine"), RefKey: c.LiveRefKey(),
 		Check: func(ctx context.Context) (string, error) { return stillAllowed(ctx, c, scopeID, lv.Version) },
 	})
 	if sum == nil {
@@ -98,6 +105,11 @@ func liveTest(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Stopped: %s. %d requests, %d refused by the proxy, %d server errors. Log: %s\n",
 		sum.StopReason, sum.Requests, sum.Refused, sum.ServerErrors, logPath)
 	fmt.Fprintf(out, "The full report on this machine: %s\n", filepath.Join(dir, "engine"))
+	if sum.Results != nil {
+		if no := sum.Results.LoginsNotShown(); len(no) > 0 {
+			fmt.Fprintf(out, "Nothing shows that the login works of: %s. A refusal of these accounts proves nothing. Give each account a request of its own that needs a login.\n", strings.Join(no, ", "))
+		}
+	}
 	// Report even after an interrupt: the dashboard should know a run happened.
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()

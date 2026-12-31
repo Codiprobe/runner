@@ -51,6 +51,19 @@ const usage = `Usage:
       workspace is set to it, only the counts. Stop with Ctrl-C or in the dashboard. Needs docker.
       --accounts names the test accounts and their login headers (they stay on this machine: the
       proxy adds them, the engine only sees the names). --input is a file for the engine, such as requests to replay.
+  codiprobe access --engine IMAGE --accounts FILE --input FILE [--ca FILE] [--out DIR] [--json]
+      Checks who can see what in an application on this machine (localhost), without a workspace: every request of --input as its
+      owner, as every other test account and without a login. Only GET and HEAD. Refuses every address that is not this
+      machine; for another host, use codiprobe live. Uploads nothing: the report is in DIR/engine; DIR must be new. --ca names the certificate
+      authority of a local https:// server. Use test data and test accounts. Needs docker. --json prints the result as JSON.
+      Exit codes: 0 all requests tested and nothing found, 1 it did not run, 3 something found, 4 not everything was tested,
+      or answers need a look by hand.
+  codiprobe mcp --engine IMAGE --accounts FILE --input FILE [--ca FILE] [--out DIR]
+      The same check for an AI agent on this machine, as an MCP server on standard input and output. The agent can start it and
+      read the result, but sees no logins and can't choose another address, account or engine. Reports go to your cache folder.
+  codiprobe import openapi --file FILE --base URL [--out input.json]
+      Makes a draft of the requests for access or live from an OpenAPI 3 description (JSON or YAML): its GET operations at the
+      address of --base. Reads only that file. Fill in the owners and ids it marks as FILL-IN: it never guesses them.
   codiprobe upload result.json
       Uploads a result that was written earlier.
   codiprobe --version
@@ -68,6 +81,10 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "codiprobe:", err)
+		var result *exitError
+		if errors.As(err, &result) {
+			os.Exit(result.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -85,6 +102,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return daemon(ctx, args[1:], out)
 	case len(args) >= 1 && args[0] == "live":
 		return liveTest(ctx, args[1:], out)
+	case len(args) >= 1 && args[0] == "access":
+		return access(ctx, args[1:], out)
+	case len(args) >= 1 && args[0] == "mcp":
+		return mcp(ctx, args[1:], os.Stdin, out)
+	case len(args) >= 2 && args[0] == "import" && args[1] == "openapi":
+		return importOpenAPI(ctx, args[2:], out)
 	case len(args) == 2 && args[0] == "upload":
 		return upload(ctx, args[1], out)
 	}
@@ -371,7 +394,15 @@ func upload(ctx context.Context, path string, out io.Writer) error {
 // parseRange reads a CIDR range, or one address as the range of only that address.
 func parseRange(v string) (netip.Prefix, error) {
 	if a, err := netip.ParseAddr(v); err == nil && a.Zone() == "" {
+		a = a.Unmap()
 		return netip.PrefixFrom(a, a.BitLen()), nil
 	}
-	return netip.ParsePrefix(v)
+	p, err := netip.ParsePrefix(v)
+	if err == nil && p.Addr().Is4In6() { // ::ffff:10.0.0.0/104 is 10.0.0.0/8; as written it would match nothing
+		if p.Bits() < 96 {
+			return netip.Prefix{}, fmt.Errorf("%s: write the IPv4 and the IPv6 range apart", v)
+		}
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	return p, err
 }

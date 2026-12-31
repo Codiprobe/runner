@@ -26,6 +26,76 @@ type Results struct {
 	LeftOut  int             `json:"left_out"` // rows, findings and skipped requests that did not fit
 }
 
+// Tested counts the requests that the owner got an answer to and every other account was tried on.
+func (r *Results) Tested() int {
+	n := 0
+	for _, row := range r.Grid {
+		own := slices.Index(r.Accounts, row.Owner)
+		if own < 0 || own >= len(row.Cells) || row.Cells[own].Verdict != "owner" || row.Cells[own].Status < 200 || row.Cells[own].Status > 299 {
+			continue // the owner got no answer, so there was nothing to compare with
+		}
+		if !slices.ContainsFunc(row.Cells, func(c ResultCell) bool { return c.Verdict == "not_tested" || c.Verdict == "unclear" }) {
+			n++
+		}
+	}
+	return n
+}
+
+// ToLookAt counts the requests where an account that is not the owner, or nobody, got something that is no refusal and that the
+// customer did not mark as correct.
+func (r *Results) ToLookAt() int {
+	n := 0
+	for _, row := range r.Grid {
+		for i, c := range row.Cells {
+			if i < len(r.Accounts) && r.Accounts[i] == row.Owner {
+				continue
+			}
+			if !slices.Contains([]string{"refused", "redirected", "allowed", "personal", "not_tested", "unclear"}, c.Verdict) { // the last two: see Tested
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// LoginsNotShown are the accounts, with the application, whose refusals prove nothing: their login can have expired. It is shown
+// by an answer, on the same application, to a request of their own that is refused without a login.
+func (r *Results) LoginsNotShown() (out []string) {
+	refusal := func(c ResultCell) bool { return c.Verdict == "refused" || c.Verdict == "redirected" }
+	for i, as := range r.Accounts {
+		var asked []string
+		shown := map[string]bool{}
+		for _, row := range r.Grid {
+			if i >= len(row.Cells) {
+				continue
+			}
+			app := origin(row.URL)
+			switch c := row.Cells[i]; {
+			case refusal(c) && !slices.Contains(asked, app):
+				asked = append(asked, app)
+			case row.Owner == as && c.Verdict == "owner" && c.Status >= 200 && c.Status <= 299 && refusal(row.Cells[len(row.Cells)-1]):
+				shown[app] = true
+			}
+		}
+		for _, app := range asked {
+			if !shown[app] {
+				out = append(out, as+" on "+app)
+			}
+		}
+	}
+	return out
+}
+
+// origin is the scheme, host and port of an address.
+func origin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // ResultRow is one request, with a cell for every account in the order of Accounts, then one for no login.
 type ResultRow struct {
 	Method string       `json:"method"`
@@ -75,7 +145,7 @@ var (
 )
 
 // Verdicts are the kinds of answers in a grid.
-var Verdicts = []string{"not_tested", "owner", "same", "public", "different", "empty", "refused", "redirected", "unclear"}
+var Verdicts = []string{"not_tested", "owner", "same", "public", "different", "empty", "refused", "redirected", "allowed", "personal", "unclear"}
 
 var (
 	resultMethod = regexp.MustCompile(`^[A-Z]{1,10}$`)
@@ -89,10 +159,30 @@ type request struct {
 	Owner  string `json:"owner"`
 }
 
+// marked is a request with what the customer said is correct for it. The engine knows the marks too (engine/idor), but it can't
+// make one up: see believable.
+type marked struct {
+	request
+	Public   bool     `json:"public"`
+	Allowed  []string `json:"allowed"`
+	Personal bool     `json:"personal"`
+}
+
+// may says whether the customer's input lets this account have the engine's word: "allowed", or "personal".
+func (m marked) may(as, verdict string) bool {
+	switch {
+	case as == m.Owner:
+		return false
+	case verdict == "personal":
+		return as != "" && m.Personal
+	}
+	return m.Public || as != "" && slices.Contains(m.Allowed, as)
+}
+
 // asked are the requests in the input of a run. Another kind of input has none: then no address is reported.
-func asked(input []byte) []request {
+func asked(input []byte) []marked {
 	var in struct {
-		Requests []request `json:"requests"`
+		Requests []marked `json:"requests"`
 	}
 	_ = json.Unmarshal(input, &in)
 	for i, r := range in.Requests {
@@ -180,7 +270,8 @@ func readResults(path string, accounts []string, input, key []byte, seen func(me
 	}
 
 	done := map[request]bool{}
-	for _, r := range requests {
+	for _, m := range requests {
+		r := m.request
 		clean := CleanURL(r.URL)
 		if code := skipped[r.URL]; code != "" {
 			delete(skipped, r.URL)
@@ -203,7 +294,10 @@ func readResults(path string, accounts []string, input, key []byte, seen func(me
 					cell := ResultCell{Verdict: "not_tested"}
 					if v := cells[as]; v != "" && v != "not_tested" {
 						cell.Status = status(seen(r.Method, r.URL, as))
-						cell.Verdict = believable(v, cell.Status)
+						cell.Verdict = believable(v, cell.Status, m.may(as, v))
+						if (v == "owner") != (as == r.Owner) && cell.Verdict != "not_tested" {
+							cell.Verdict = "unclear"
+						}
 					}
 					row.Cells = append(row.Cells, cell)
 				}
@@ -243,15 +337,15 @@ func reference(raw, clean string, key []byte) string {
 }
 
 // believable is the verdict of the engine if it can go with the status that the proxy saw. A problem must not close because an
-// engine says "refused" about a request that was never sent, or was answered.
-func believable(verdict string, status int) string {
+// engine says "refused" about a request that was never sent, or was answered, or "allowed" where the customer's input has no mark.
+func believable(verdict string, status int, may bool) string {
 	switch {
 	case status == 0:
 		return "not_tested"
 	case verdict == "owner":
 		return verdict
 	case verdict == "refused" && (status < 400 || status > 499 || status == 429), verdict == "redirected" && (status < 300 || status > 399),
-		slices.Contains([]string{"same", "public", "different", "empty"}, verdict) && (status < 200 || status > 299):
+		(verdict == "allowed" || verdict == "personal") && !may, slices.Contains([]string{"allowed", "personal", "same", "public", "different", "empty"}, verdict) && (status < 200 || status > 299):
 		return "unclear"
 	}
 	return verdict

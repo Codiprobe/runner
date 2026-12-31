@@ -15,6 +15,6 @@ targets:
     ports: [25, 587, 465] # 25 and 587: STARTTLS
   - host: 10.0.0.5 # one address or name; no ranges
     server_name: db.example.internal # the name to ask for (SNI)
-    internal: true # refuse to connect if this turns out to have a public address
+    internal: true # refuse a public address. A name that only has private addresses needs this
     vpn: classical # only reachable through a VPN: classical or post_quantum (for example WireGuard with a preshared key)
     ports: [22, 5432, {port: 8443, protocol: tls}] # tls, ssh, smtp, imap, postgres, mysql

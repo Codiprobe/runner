@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/codiprobe/runner/result"
@@ -26,7 +27,7 @@ func readSSH(c net.Conn, e *result.Endpoint) error {
 			if !strings.HasPrefix(line, "SSH-2.0-") && !strings.HasPrefix(line, "SSH-1.99-") {
 				return fmt.Errorf("SSH: unsupported version %q", line)
 			}
-			e.SSHSoftware = line
+			e.SSHSoftware = result.Clean(line, 255) // the longest line RFC 4253 allows
 			break
 		}
 		if i == 50 {
@@ -54,6 +55,14 @@ func readSSH(c net.Conn, e *result.Endpoint) error {
 	return nil
 }
 
+const maxNames = 100 // OpenSSH offers about 40 in its longest list
+
+// badName says whether a name breaks RFC 4251 section 6: printable US-ASCII, at most 64 characters. The names go into the result and its issues,
+// and the characters that JSON writes as six bytes are in no real name: with them one server could make the result too large to send.
+func badName(s string) bool {
+	return s == "" || len(s) > 64 || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`<>&"\`, r) })
+}
+
 // parseKexInit returns the first six name-lists: kex, host key, ciphers c2s and s2c, MACs c2s and s2c.
 func parseKexInit(m []byte) ([][]string, error) {
 	if len(m) < 17 || m[0] != 20 {
@@ -65,12 +74,16 @@ func parseKexInit(m []byte) ([][]string, error) {
 		if len(m) < 4 {
 			return nil, errShort
 		}
-		n := int(binary.BigEndian.Uint32(m))
-		if n > len(m)-4 {
+		size := binary.BigEndian.Uint32(m)
+		if uint64(size) > uint64(len(m)-4) { // compared before the conversion: an int has 32 bits on ARMv7
 			return nil, errShort
 		}
+		n := int(size)
 		if n > 0 {
 			lists[i] = strings.Split(string(m[4:4+n]), ",")
+			if len(lists[i]) > maxNames || slices.ContainsFunc(lists[i], badName) {
+				return nil, errors.New("SSH: malformed list of algorithms")
+			}
 		}
 		m = m[4+n:]
 	}

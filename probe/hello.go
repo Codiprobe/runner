@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 )
 
@@ -36,6 +37,7 @@ type answer struct {
 	group   uint16   // TLS 1.3: from key_share; TLS 1.2 and older: the ServerKeyExchange curve, 0 if none
 	dhBits  int      // finite-field DH size in TLS 1.2 and older
 	certs   [][]byte // TLS 1.2 and older only: the chain is encrypted in TLS 1.3
+	stalled bool     // it chose, and then sent nothing more until the time was up
 }
 
 // refused is a server's clear "no": an alert, or a close instead of an answer.
@@ -165,6 +167,7 @@ func (h hello) ask(c net.Conn) (*answer, error) {
 	for {
 		typ, msg, err := r.next()
 		if err != nil {
+			a.stalled = errors.Is(err, os.ErrDeadlineExceeded)
 			return a, nil // the choice itself is known
 		}
 		switch typ {
@@ -213,12 +216,15 @@ func parseServerHello(m []byte) (*answer, error) {
 	return a, nil
 }
 
+// maxChain is more certificates than any real chain has. Every one of them goes into the result.
+const maxChain = 16
+
 func parseCertificates(m []byte) [][]byte {
 	var out [][]byte
 	if len(m) < 3 {
 		return nil
 	}
-	for m = m[3:]; len(m) >= 3; {
+	for m = m[3:]; len(m) >= 3 && len(out) < maxChain; {
 		n := int(m[0])<<16 | int(m[1])<<8 | int(m[2])
 		if len(m) < 3+n {
 			return out

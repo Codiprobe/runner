@@ -3,6 +3,7 @@ package web
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/codiprobe/runner/result"
@@ -11,6 +12,7 @@ import (
 const (
 	removed  = "[removed]"
 	maxLines = 200
+	maxLine  = 600 // what the result schema allows
 )
 
 var (
@@ -50,7 +52,12 @@ func redact(text string) ([]result.Line, []result.Secret) {
 		if len(lines) == maxLines {
 			break
 		}
-		keep := func(s string) { lines = append(lines, result.Line{Number: i + 1, Text: s}) }
+		keep := func(s string) {
+			if len(s) > maxLine {
+				s = removed
+			}
+			lines = append(lines, result.Line{Number: i + 1, Text: s})
+		}
 		if until != "" {
 			if strings.Contains(line, until) {
 				until = ""
@@ -69,9 +76,9 @@ func redact(text string) ([]result.Line, []result.Secret) {
 		}
 		before, name, value, after := "", "", "", ""
 		if m := define.FindStringSubmatch(line); m != nil {
-			before, name, value, after = m[1]+"define('"+m[2]+"', ", m[2], m[3], ");"
+			before, name, value, after = spaces(m[1])+"define('"+m[2]+"', ", m[2], m[3], ");"
 		} else if m := assignment.FindStringSubmatch(line); m != nil && isName(m[2]) {
-			before, name, value = m[1]+m[2]+"=", m[2], m[3]
+			before, name, value = spaces(m[1])+m[2]+"=", m[2], m[3]
 		} else {
 			keep(removed)
 			continue
@@ -86,6 +93,32 @@ func redact(text string) ([]result.Line, []result.Secret) {
 		}
 	}
 	return lines, secrets
+}
+
+// spaces makes one space of every run of them: the server chose how long they are.
+func spaces(s string) string {
+	out := strings.Join(strings.Fields(s), " ")
+	if out != "" && strings.TrimSpace(s[len(s)-1:]) == "" {
+		out += " "
+	}
+	return out
+}
+
+// secretPath says whether a part of a path looks like a token.
+func secretPath(p string) bool {
+	return random(p) || slices.ContainsFunc(strings.Split(p, "/"), func(part string) bool {
+		whole := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.TrimSuffix(part, ".git"))
+		digits := 0
+		for _, r := range whole {
+			if r >= '0' && r <= '9' {
+				digits++
+			}
+		}
+		// A token with separators, such as a UUID: long, with many digits. "shop-2026-summer-campaign" has few.
+		return len(whole) >= 20 && digits >= len(whole)/4 || slices.ContainsFunc(known, func(k struct{ prefix, kind string }) bool {
+			return len(part) >= 20 && strings.HasPrefix(part, k.prefix)
+		})
+	})
 }
 
 // words are parts of common setting names. A name without any of them is removed too: it may be a piece of a secret.
@@ -142,6 +175,9 @@ func judgeValue(name, value string) (string, string) {
 		return address(name, v, u)
 	}
 	if m := scpRemote.FindStringSubmatch(v); m != nil && strings.EqualFold(name, "url") {
+		if secretPath(m[2]) {
+			return strings.TrimSuffix(m[0], m[2]) + removed, "token in an address"
+		}
 		return m[0], ""
 	}
 	if secretName.MatchString(name) {
@@ -175,7 +211,12 @@ func address(name, v string, u *url.URL) (string, string) {
 		rest = "/" + removed
 		// The remote of a Git repository: its path says which code this is.
 		if name == "url" && strings.HasSuffix(u.Path, ".git") && repoPath.MatchString(u.Path) && u.RawQuery == "" {
-			rest = u.Path
+			if rest = u.Path; secretPath(u.Path) {
+				rest = "/" + removed
+				if kind == "" {
+					kind = "token in an address"
+				}
+			}
 		}
 	}
 	return u.Scheme + "://" + login + u.Host + rest, kind

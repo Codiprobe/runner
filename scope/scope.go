@@ -32,6 +32,8 @@ const (
 	MySQL    = "mysql"
 	// Connect only opens and closes a TCP connection. Never in a scope file: check_ports adds these endpoints.
 	Connect = "connect"
+	// HTTP is plain HTTP. Never in a scope file: only `codiprobe access` makes these endpoints, on this machine (Guard.LoopbackOnly).
+	HTTP = "http"
 )
 
 // CommonPorts are the ports check_ports tries: remote access, databases, caches, container and cluster APIs, admin panels,
@@ -71,7 +73,7 @@ type Target struct {
 	Host       string `yaml:"host"`
 	ServerName string `yaml:"server_name"` // SNI when Host is an address or an internal alias
 	VPN        string `yaml:"vpn"`         // "classical" or "post_quantum": reachable only through such a VPN
-	Internal   bool   `yaml:"internal"`    // refuse to connect if it turns out to have a public address
+	Internal   bool   `yaml:"internal"`    // the name has a private address: refuse a public one. Without it, a private one is refused
 	Ports      []Port `yaml:"ports"`
 }
 
@@ -294,6 +296,8 @@ type Guard struct {
 	// PublicOnly refuses every address that is not on the public internet. For a scanner that runs inside a network
 	// and takes names from others: their DNS decides where a name points.
 	PublicOnly bool
+	// LoopbackOnly refuses every address that is not this machine itself, whatever a name says. For tests without a signed scope.
+	LoopbackOnly bool
 	// Deny lists addresses that are never touched, whatever the scope says.
 	Deny []netip.Prefix
 
@@ -347,8 +351,22 @@ func (g *Guard) Dial(ctx context.Context, e Endpoint, addr netip.Addr, timeout t
 	return d.DialContext(ctx, "tcp", target)
 }
 
+// metadata are the addresses where clouds give programs on a machine its settings and passwords, besides the link-local one.
+var metadata = []netip.Addr{netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("fd20:ce::254"), netip.MustParseAddr("100.100.100.200"), netip.MustParseAddr("192.0.0.192"), netip.MustParseAddr("168.63.129.16")}
+
 func (g *Guard) checkAddress(e Endpoint, addr netip.Addr) error {
+	inner := embedded(addr)
 	switch public := IsPublic(addr); {
+	case g.LoopbackOnly && !addr.Unmap().IsLoopback():
+		return fmt.Errorf("%s (%s) is not this machine: %w", e.Host, addr, ErrOutOfScope)
+	case !g.LoopbackOnly && isName(e.Host) && (inner.IsLoopback() || inner.IsLinkLocalUnicast() || inner.IsUnspecified() || inner.IsMulticast() || slices.Contains(metadata, inner)):
+		// Whoever runs its DNS would choose a service on this machine or the metadata of its cloud.
+		return fmt.Errorf("%s points to %s, which is this machine, its link or the metadata of its cloud: list the address itself to scan it: %w", e.Host, addr, ErrOutOfScope)
+	case !g.LoopbackOnly && !e.Internal && isName(e.Host) && !public && !IsPublic(inner):
+		// The same for a machine inside the network of whoever runs this: they say so themselves.
+		return fmt.Errorf("%s points to the private address %s. If that is right, mark the host as private in the scope (internal: true in a scope file): %w", e.Host, addr, ErrOutOfScope)
+	case e.Internal && inner != addr:
+		return fmt.Errorf("%s is marked internal but %s leads to another address, through a tunnel or translation: %w", e.Host, addr, ErrOutOfScope)
 	case e.Internal && public:
 		return fmt.Errorf("%s is marked internal but %s is a public address: %w", e.Host, addr, ErrOutOfScope)
 	case g.PublicOnly && !public:
@@ -374,6 +392,36 @@ var (
 	specialV6 = []netip.Prefix{netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20")}
 )
 
+// carriers are the IPv6 ranges that hold an IPv4 address, and where in it.
+var carriers = []struct {
+	prefix netip.Prefix
+	at     int
+}{{netip.MustParsePrefix("64:ff9b::/96"), 12}, {netip.MustParsePrefix("2002::/16"), 2}, {netip.MustParsePrefix("::/96"), 12}}
+
+// embedded is the IPv4 address that a translated or tunnelled address leads to (NAT64, 6to4), or the address itself. Of Teredo, local-use
+// NAT64 and the old relay range we can't tell where they lead: the unspecified address.
+func embedded(a netip.Addr) netip.Addr {
+	a = a.Unmap()
+	b := a.As16()
+	for _, c := range carriers {
+		if a != netip.IPv6Loopback() && a != netip.IPv6Unspecified() && c.prefix.Contains(a) {
+			return netip.AddrFrom4([4]byte(b[c.at : c.at+4]))
+		}
+	}
+	for _, p := range []string{"2001::/32", "64:ff9b:1::/48", "192.88.99.0/24"} {
+		if netip.MustParsePrefix(p).Contains(a) {
+			return netip.IPv4Unspecified()
+		}
+	}
+	return a
+}
+
+// isName says whether DNS decides where a host is. Not for localhost: that is this machine everywhere.
+func isName(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err != nil && host != "localhost" && !strings.HasSuffix(host, ".localhost")
+}
+
 // IsPublic says whether an address is on the public internet.
 func IsPublic(a netip.Addr) bool {
 	a = a.Unmap()
@@ -384,8 +432,31 @@ func IsPublic(a netip.Addr) bool {
 	return globalV6.Contains(a) && !slices.ContainsFunc(specialV6, in)
 }
 
-// Addresses returns every address of an endpoint's host, IPv4 first. A name is looked up once per scan.
+// MaxAddresses is how many addresses of one name are used: its DNS could list thousands.
+const MaxAddresses = 16
+
+// Addresses returns the addresses of an endpoint's host, IPv4 first, at most MaxAddresses. A name is looked up once per scan. Next to
+// public addresses, the private ones of a name that isn't internal are left out: they are not that public host.
 func (g *Guard) Addresses(ctx context.Context, e Endpoint) ([]netip.Addr, error) {
+	all, err := g.all(ctx, e)
+	return all[:min(len(all), MaxAddresses)], err
+}
+
+// LeftOut says how many addresses of a host Addresses leaves out because there are too many.
+func (g *Guard) LeftOut(e Endpoint) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return max(0, len(usable(e, g.resolved[e.Host]))-MaxAddresses)
+}
+
+func usable(e Endpoint, addrs []netip.Addr) []netip.Addr {
+	if e.Internal || !slices.ContainsFunc(addrs, IsPublic) {
+		return addrs
+	}
+	return slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool { return !IsPublic(a) && !IsPublic(embedded(a)) })
+}
+
+func (g *Guard) all(ctx context.Context, e Endpoint) ([]netip.Addr, error) {
 	if !g.allowed[e.String()] {
 		return nil, fmt.Errorf("%s: %w", e, ErrOutOfScope)
 	}
@@ -395,7 +466,7 @@ func (g *Guard) Addresses(ctx context.Context, e Endpoint) ([]netip.Addr, error)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if a, ok := g.resolved[e.Host]; ok {
-		return a, nil
+		return usable(e, a), nil
 	}
 	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", e.Host)
 	if err != nil {
@@ -410,7 +481,7 @@ func (g *Guard) Addresses(ctx context.Context, e Endpoint) ([]netip.Addr, error)
 	slices.SortFunc(addrs, netip.Addr.Compare) // IPv4 sorts before IPv6
 	addrs = slices.Compact(addrs)
 	g.resolved[e.Host] = addrs
-	return addrs, nil
+	return usable(e, addrs), nil
 }
 
 // Opened says how many connections went to one address of an endpoint.

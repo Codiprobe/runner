@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
+	"encoding/json"
 	"io"
 	"math/big"
 	"net"
@@ -155,6 +157,70 @@ func TestParseKexInit(t *testing.T) {
 }
 
 // Anonymous suites once fell out of the generated table, so a server that accepted them was not flagged.
+func TestParseKexInitRefuses(t *testing.T) {
+	msg := func(size uint32, list string) []byte {
+		m := append(make([]byte, 17), binary.BigEndian.AppendUint32(nil, size)...)
+		m[0] = 20
+		return append(append(m, list...), make([]byte, 40)...)
+	}
+	for name, m := range map[string][]byte{
+		"a length that is negative in 32 bits": msg(0xfffffff0, "a"),
+		"too many names":                       msg(2*maxNames+1, strings.Repeat("a,", maxNames)+"a"),
+		"an empty name":                        msg(2, "a,"),
+		"a long name":                          msg(65, strings.Repeat("a", 65)),
+		"control characters":                   msg(2, "a\x1b"),
+		"what JSON writes in six bytes":        msg(2, "a<"),
+	} {
+		if _, err := parseKexInit(m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestCertificateLimits(t *testing.T) {
+	var m builder
+	m.vec(3, func(b *builder) {
+		for range 100 {
+			b.vec(3, func(b *builder) { b.raw([]byte("x")) })
+		}
+	})
+	if n := len(parseCertificates(m)); n != maxChain {
+		t.Errorf("%d certificates kept", n)
+	}
+	late := time.Date(9999, 12, 31, 23, 59, 59, 0, time.FixedZone("", -3600))
+	if _, err := json.Marshal(jsonTime(late)); err != nil {
+		t.Error(err)
+	}
+}
+
+// A server that chooses and then goes silent costs the full timeout each time, so it counts as one.
+func TestAStallAfterTheChoiceCountsAsATimeout(t *testing.T) {
+	p, ep := serve(t, scope.TLS, func(c net.Conn) {
+		io.ReadAtLeast(c, make([]byte, 4096), 50)
+		var b builder
+		b.u8(22)
+		b.u16(tls12)
+		b.vec(2, func(b *builder) {
+			b.u8(2)
+			b.vec(3, func(b *builder) {
+				b.u16(tls12)
+				b.raw(make([]byte, 32))
+				b.u8(0)
+				b.u16(0xc02f)
+				b.u8(0)
+			})
+		})
+		c.Write(b)
+		io.Copy(io.Discard, c)
+	})
+	p.Timeout = 100 * time.Millisecond
+	start := time.Now()
+	r := p.Probe(context.Background(), ep)[0]
+	if r.Status != result.Failed || r.Connections > 2*maxTimeouts || time.Since(start) > 3*time.Second {
+		t.Errorf("%s after %d connections in %s: %s", r.Status, r.Connections, time.Since(start), r.Error)
+	}
+}
+
 func TestSuitesOffered(t *testing.T) {
 	offered := slices.Concat(suiteChunks...)
 	for _, s := range []uint16{0x0034, 0xc018, 0x0001, 0x0003, 0x0005, 0x000a, 0x002f, 0x009e, 0xc02f, 0xc030, 0xcca8} {
@@ -180,4 +246,19 @@ func FuzzParseServerHello(f *testing.F) {
 		parseKeyExchange(0xc02f, m)
 		parseKeyExchange(0x009e, m)
 	})
+}
+
+// A slow address can only use its own part of the time for a name.
+func TestShare(t *testing.T) {
+	const n = 4
+	left := maxSpent
+	first := share(left, n)
+	if first != maxSpent/n {
+		t.Errorf("the first gets %s", first)
+	}
+	left -= first // all of it; the second is quick and leaves its part to the others
+	left -= time.Second
+	if third := share(left, n-2); third <= first || share(maxSpent, 1) != maxSpent {
+		t.Errorf("the third gets %s", third)
+	}
 }

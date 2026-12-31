@@ -35,7 +35,7 @@ runner stops after a few refusals, and `--skip-files` leaves them out.
   `$CODIPROBE_CONFIG`), readable only by you. It signs every request with it. Compare the key that `login` shows with the
   one in the dashboard.
 - The runner scans only a scope that the control plane signed for it, less than an hour ago.
-- A host marked internal is refused when it turns out to have a public address.
+- A host marked internal is refused when it turns out to have a public address, and a name that is not marked so when it only has private ones.
 - **It uploads `result.json` and nothing else:** the endpoints, what was measured on them and the issues found. Add `--out DIR` to keep a copy.
 
 To scan at an interval, keep the runner going on a server:
@@ -53,6 +53,27 @@ docker run -d --name codiprobe --restart unless-stopped -v codiprobe:/config ghc
 ```
 
 The volume holds the key of this runner.
+
+To check who can see what in an application **on this machine**, without a workspace:
+
+```sh
+codiprobe access --engine IMAGE --accounts accounts.json --input input.json
+```
+
+`accounts.json` holds at least two test accounts, `{"alice": {"headers": {"Cookie": "..."}, "hosts": ["localhost:3000"]}, ...}`, and `input.json` the requests with
+their owner, `{"requests": [{"url": "http://localhost:3000/orders/1", "owner": "alice"}]}`. Every request goes out as its owner, as every other account and without a login.
+`codiprobe import openapi --file openapi.yaml --base http://localhost:3000` makes a draft of `input.json` from an OpenAPI 3 description; you fill in the owners and ids.
+Three marks say what is correct for an address, so that it is not reported: `"public": true` (everybody may have it, also without a login), `"allowed": ["carol"]` (these
+accounts may have it too) and `"personal": true` (every account gets its own answer, such as a list of its orders; getting the owner's list is still reported). For a personal
+list, give every account at least one record: two empty lists look the same.
+**In a pipeline:** exit code 0 means that every request was tested and nothing was found, 3 that something was found, 4 that not every request could be tested (such as an expired login) or that an answer needs a look by hand
+and 1 that it did not run. Give every account, for every application, at least one request of its own that needs a login, such as its profile: without one, nothing shows that its login still works, and the exit code is 4. `--json` prints the result, without answers, logins or values from the query of an address.
+
+**With an AI agent:** `codiprobe mcp --engine IMAGE --accounts accounts.json --input input.json` is an MCP server on standard input and output, with one tool, `run_access_check`. Through it the
+agent gets no logins and can't choose an engine, an account or a request: the files are read once, at the start. Reports go to your cache folder (`~/.cache/codiprobe/access` on Linux), or `--out`. An agent that can read your files can still open `accounts.json`: keep
+that file outside the folder it works in.
+
+Only GET and HEAD, only `localhost`, `.localhost`, `.test` and loopback addresses, and nothing is uploaded. A GET can still change something in a badly built application, so use test data. No engine is published yet.
 
 Without a workspace:
 

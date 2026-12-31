@@ -109,7 +109,8 @@
       ],
       "properties": {
         "code": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 200
         },
         "severity": {
           "type": "string",
@@ -121,7 +122,8 @@
           ]
         },
         "message": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 8000
         },
         "ncsc_level": {
           "type": "string",
@@ -219,13 +221,15 @@
           "items": {
             "$ref": "#/$defs/cookie"
           },
-          "description": "Without their values"
+          "description": "Without their values",
+          "maxItems": 1000
         },
         "issues": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/issue"
-          }
+          },
+          "maxItems": 200
         },
         "exposed": {
           "type": "array",
@@ -385,7 +389,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535
-          }
+          },
+          "maxItems": 5000
         },
         "checked": {
           "type": "array",
@@ -393,7 +398,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535
-          }
+          },
+          "maxItems": 5000
         },
         "open": {
           "type": "array",
@@ -401,13 +407,15 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65535
-          }
+          },
+          "maxItems": 5000
         },
         "issues": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/issue"
-          }
+          },
+          "maxItems": 5000
         }
       }
     }

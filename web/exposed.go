@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -136,11 +137,14 @@ var pages = map[string]bool{status.name: true, spring.name: true, debug.name: tr
 
 const (
 	maxBody    = 128 << 10
+	maxFiles   = 10 * time.Minute
 	maxRefused = 5 // in a row: a firewall is answering, and going on would get this machine blocked
 )
 
 // exposed asks for files that are often left behind by mistake. What it reads stays in memory, without its secrets.
 func (c *Checker) exposed(ctx context.Context, t *http.Transport, base *url.URL, w *result.Web) {
+	ctx, cancel := context.WithTimeout(ctx, maxFiles) // with a server that sends its files drop by drop, the pass stops
+	defer cancel()
 	disk, refused := "", 0
 	for _, f := range files {
 		u := *base
@@ -156,6 +160,9 @@ func (c *Checker) exposed(ctx context.Context, t *http.Transport, base *url.URL,
 		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxBody))
 		res.Body.Close()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
 		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable || refused == maxRefused {
 			return
 		}

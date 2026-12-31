@@ -24,6 +24,10 @@ const (
 	maxRedirects = 3
 	maxValue     = 1000 // longer header values are cut
 	maxCookies   = 50
+	maxCookie    = 100 // characters of a cookie's name
+	// maxEndpoint is the time for the front pages of one name. Each address gets its part of what is left, so a slow one takes nothing
+	// from the others; the files have a limit of their own and don't count.
+	maxEndpoint = 5 * time.Minute
 	// origin is a website that does not exist, to see whether the server lets any site read its answers.
 	origin = "https://codiprobe.invalid"
 )
@@ -55,14 +59,21 @@ func (c *Checker) Check(ctx context.Context, ep scope.Endpoint) []result.Web {
 	var out []result.Web
 	// The files on one address only: more requests look like an attack, and the addresses of a name mostly hold the same site.
 	files := true
-	for _, a := range addrs {
+	left := maxEndpoint
+	for i, a := range addrs {
 		if ctx.Err() != nil {
 			break
 		}
 		w := blank
 		w.Address = a.String()
-		c.visit(ctx, ep, a, &w, files)
+		left -= c.visit(ctx, ep, a, &w, files, max(left/time.Duration(len(addrs)-i), time.Second))
 		files = files && w.Status != result.Measured
+		out = append(out, w)
+	}
+	if n := c.Guard.LeftOut(ep); n > 0 && len(out) > 0 {
+		// A result of its own, so an issue that only one of those has doesn't count as solved.
+		w := blank
+		w.Status, w.Error = result.Failed, fmt.Sprintf("the name has %d more addresses, which were not visited", n)
 		out = append(out, w)
 	}
 	return out
@@ -70,7 +81,12 @@ func (c *Checker) Check(ctx context.Context, ep scope.Endpoint) []result.Web {
 
 type dialError struct{ error }
 
-func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr, w *result.Web, files bool) {
+// visit returns the time it took, without the files. The limit is for the front page.
+func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr, w *result.Web, files bool, limit time.Duration) (spent time.Duration) {
+	start := time.Now()
+	defer func() { spent = time.Since(start) }()
+	page, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	host := ep.Host
 	if ep.ServerName != "" {
 		host = ep.ServerName
@@ -100,7 +116,7 @@ func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr,
 	}
 	at := &url.URL{Scheme: "https", Host: authority, Path: "/"}
 	for hop := 0; ; hop++ {
-		res, err := c.get(ctx, transport, at, false)
+		res, err := c.get(page, transport, at, false)
 		if err == nil {
 			res.Body.Close() // the page itself is not read
 		}
@@ -113,7 +129,7 @@ func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr,
 			w.Status = result.NotHTTP
 			return
 		case err != nil:
-			w.Status, w.Error = result.Failed, err.Error()
+			w.Status, w.Error = result.Failed, clean(err.Error()) // it can quote the server
 			return
 		}
 		next := location(at, res)
@@ -125,10 +141,12 @@ func (c *Checker) visit(ctx context.Context, ep scope.Endpoint, addr netip.Addr,
 		record(w, res, next)
 		judge(w, res, next, net.ParseIP(host) != nil)
 		if files && !c.SkipFiles {
+			began := time.Now()
 			c.exposed(ctx, transport, &url.URL{Scheme: "https", Host: authority}, w)
 			if net.ParseIP(host) == nil {
 				c.securityTxt(ctx, transport, &url.URL{Scheme: "https", Host: authority}, w, time.Now())
 			}
+			start = start.Add(time.Since(began))
 		}
 		return
 	}
@@ -203,7 +221,7 @@ func record(w *result.Web, res *http.Response, next *url.URL) {
 		if len(w.Cookies) == maxCookies {
 			break
 		}
-		w.Cookies = append(w.Cookies, result.Cookie{Name: clean(c.Name), Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSite[c.SameSite]})
+		w.Cookies = append(w.Cookies, result.Cookie{Name: cut(clean(c.Name), maxCookie), Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSite[c.SameSite]})
 	}
 }
 
@@ -280,6 +298,8 @@ func names(list []string) string {
 	}
 	return strings.Join(list, ", ")
 }
+
+func cut(s string, longest int) string { return s[:min(len(s), longest)] }
 
 // clean makes text of a server short and printable.
 func clean(s string) string {

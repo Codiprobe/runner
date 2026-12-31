@@ -35,6 +35,14 @@ type Prober struct {
 // maxTimeouts ends a measurement: a host that stops answering should not be asked 40 more times.
 const maxTimeouts = 3
 
+// maxSpent is the time all connections to one endpoint may take together, without the waits for the rate limit: some 100 quick ones
+// need seconds, and a server that answers just in time every time would hold up the scan of every other host. Three of these fit in the time
+// that the control plane has for one batch.
+const maxSpent = 4 * time.Minute
+
+// share is what one address may spend: its part of what is left, so a slow one takes nothing from the others.
+func share(left time.Duration, addresses int) time.Duration { return left / time.Duration(addresses) }
+
 // Probe measures one endpoint on every address of its host: servers behind one name can differ. It always
 // returns at least one result; what went wrong is in Status and Error.
 func (p *Prober) Probe(ctx context.Context, ep scope.Endpoint) []result.Endpoint {
@@ -46,11 +54,21 @@ func (p *Prober) Probe(ctx context.Context, ep scope.Endpoint) []result.Endpoint
 		return []result.Endpoint{e}
 	}
 	var out []result.Endpoint
-	for _, a := range addrs {
+	left := maxSpent
+	for i, a := range addrs {
 		if ctx.Err() != nil {
 			break
 		}
-		out = append(out, p.probe(ctx, ep, a))
+		r, spent := p.probe(ctx, ep, a, share(left, len(addrs)-i))
+		out = append(out, r)
+		left = max(0, left-spent)
+	}
+	if n := p.Guard.LeftOut(ep); n > 0 && len(out) > 0 {
+		// Not a note but a result of its own: the verdict on the name must not rest on the addresses that were measured only.
+		e := newResult(ep)
+		e.Status, e.Error = result.Failed, fmt.Sprintf("the name has %d more addresses, which were not measured", n)
+		result.Judge(&e, time.Now())
+		out = append(out, e)
 	}
 	return out
 }
@@ -66,10 +84,10 @@ func newResult(ep scope.Endpoint) result.Endpoint {
 	return e
 }
 
-func (p *Prober) probe(ctx context.Context, ep scope.Endpoint, addr netip.Addr) result.Endpoint {
+func (p *Prober) probe(ctx context.Context, ep scope.Endpoint, addr netip.Addr, budget time.Duration) (result.Endpoint, time.Duration) {
 	e := newResult(ep)
 	e.Address = addr.String()
-	s := &session{p: p, ctx: ctx, ep: ep, addr: addr, e: &e}
+	s := &session{p: p, ctx: ctx, ep: ep, addr: addr, e: &e, budget: budget}
 	var err error
 	if ep.Protocol == scope.SSH {
 		err = s.with(func(c net.Conn) error { return readSSH(c, &e) })
@@ -91,9 +109,10 @@ func (p *Prober) probe(ctx context.Context, ep scope.Endpoint, addr netip.Addr) 
 	default:
 		e.Status, e.Error = result.Failed, err.Error()
 	}
+	e.Error = result.Clean(e.Error, 500) // it can quote the server
 	e.Connections = p.Guard.Opened(ep, addr)
 	result.Judge(&e, time.Now())
-	return e
+	return e, s.spent
 }
 
 // session is the measurement of one endpoint on one address.
@@ -104,6 +123,8 @@ type session struct {
 	addr     netip.Addr
 	e        *result.Endpoint
 	timeouts int
+	budget   time.Duration
+	spent    time.Duration
 }
 
 type dialError struct{ error }
@@ -115,6 +136,9 @@ func (s *session) with(f func(net.Conn) error) error {
 	if s.timeouts >= maxTimeouts {
 		return errors.New("stopped: the server keeps timing out")
 	}
+	if s.spent >= s.budget {
+		return errors.New("stopped: the server answers too slowly")
+	}
 	timeout := s.p.Timeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
@@ -125,7 +149,9 @@ func (s *session) with(f func(net.Conn) error) error {
 		return dialError{err}
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(timeout))
+	start := time.Now()
+	defer func() { s.spent += time.Since(start) }()
+	c.SetDeadline(start.Add(timeout))
 	if err = upgrade(c, s.ep.Protocol); err == nil {
 		err = f(c)
 	}
@@ -138,6 +164,9 @@ func (s *session) with(f func(net.Conn) error) error {
 func (s *session) ask(h hello) (a *answer, err error) {
 	h.sni = s.ep.ServerName
 	err = s.with(func(c net.Conn) error { a, err = h.ask(c); return err })
+	if a != nil && a.stalled {
+		s.timeouts++
+	}
 	return a, err
 }
 
@@ -366,19 +395,37 @@ func (s *session) handshake(cfg *tls.Config) (tls.ConnectionState, error) {
 	return state, err
 }
 
+const maxName = 500 // characters of the subject or issuer of a certificate
+
+// jsonTime keeps a date within what JSON can hold: 9999-12-31 with a time zone west of Greenwich is in the year 10000 in UTC, and
+// one such certificate would make the whole result impossible to write.
+func jsonTime(t time.Time) time.Time {
+	first, last := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	switch t = t.UTC(); {
+	case t.Before(first):
+		return first
+	case t.After(last):
+		return last
+	}
+	return t
+}
+
 func (s *session) certificates(raw [][]byte) {
 	var chain []*x509.Certificate
+	if len(raw) > maxChain {
+		raw = raw[:maxChain]
+	}
 	for _, der := range raw {
 		c, err := x509.ParseCertificate(der)
 		if err != nil {
-			s.e.CertChain = append(s.e.CertChain, result.Certificate{Subject: "unreadable certificate: " + err.Error()})
+			s.e.CertChain = append(s.e.CertChain, result.Certificate{Subject: result.Clean("unreadable certificate: "+err.Error(), maxName)})
 			continue
 		}
 		chain = append(chain, c)
 		sum := sha256.Sum256(der)
 		s.e.CertChain = append(s.e.CertChain, result.Certificate{
-			Subject: c.Subject.String(), Issuer: c.Issuer.String(), Key: keyName(c), Signature: c.SignatureAlgorithm.String(),
-			NotBefore: c.NotBefore.UTC(), NotAfter: c.NotAfter.UTC(), SHA256: hex.EncodeToString(sum[:]),
+			Subject: result.Clean(c.Subject.String(), maxName), Issuer: result.Clean(c.Issuer.String(), maxName), Key: keyName(c), Signature: c.SignatureAlgorithm.String(),
+			NotBefore: jsonTime(c.NotBefore), NotAfter: jsonTime(c.NotAfter), SHA256: hex.EncodeToString(sum[:]),
 		})
 	}
 	if len(chain) == 0 || s.e.CertChain[0].Key == "" {
