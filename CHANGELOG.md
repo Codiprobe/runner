@@ -4,6 +4,12 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.11
+
+- The same runner as 0.1.0-rc.10, of which only the image was published: GitHub refused to sign its SBOM. The SBOM now has a serial number, made
+  from its content, so a rebuild still gives the same bytes.
+- From this version on, GitHub attests the binaries, the SBOM and the image. SECURITY.md says how to check that.
+
 ## 0.1.0-rc.10
 
 - `codiprobe live` sends the results of a live test to your dashboard, not only the counts: the addresses it asked for, the status each

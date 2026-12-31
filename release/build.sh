@@ -17,10 +17,13 @@ done
 
 # The SBOM comes from what the compiler links, not from go.mod: every module in the binary, and Go's standard library.
 main=$(go list -m)
-{
+modules=$(
   printf 'std %s\n' "$(go env GOVERSION | sed 's/^go//')"
   go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/codiprobe | sort -u
-} | awk -v main="$main" -v version="${VERSION#v}" '
+)
+# GitHub attests an SBOM only with a serial number. Ours is a UUID made from the content, so that a rebuild gives the same one.
+serial=$(printf '%s %s\n%s\n' "$main" "$VERSION" "$modules" | sha256sum | sed -E 's/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/urn:uuid:\1-\2-8\3-a\4-\5/')
+printf '%s\n' "$modules" | awk -v main="$main" -v version="${VERSION#v}" -v serial="$serial" '
   function purl(p, v) { return "pkg:golang/" p "@" v }
   NF == 2 {
     n++
@@ -29,7 +32,7 @@ main=$(go list -m)
   }
   END {
     ref = purl(main, "v" version)
-    printf "{\n  \"$schema\": \"http://cyclonedx.org/schema/bom-1.7.schema.json\",\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.7\",\n  \"version\": 1,\n"
+    printf "{\n  \"$schema\": \"http://cyclonedx.org/schema/bom-1.7.schema.json\",\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.7\",\n  \"serialNumber\": \"%s\",\n  \"version\": 1,\n", serial
     printf "  \"metadata\": {\n    \"component\": {\"type\": \"application\", \"bom-ref\": \"%s\", \"name\": \"codiprobe\", \"version\": \"%s\", \"purl\": \"%s\", \"licenses\": [{\"license\": {\"id\": \"Apache-2.0\"}}]},\n", ref, version, ref
     printf "    \"manufacturer\": {\"name\": \"Codicon VOF\", \"url\": [\"https://codicon.nl\"]}\n  },\n"
     printf "  \"components\": [%s\n  ],\n  \"dependencies\": [{\"ref\": \"%s\", \"dependsOn\": [%s]}]\n}\n", comps, ref, deps
