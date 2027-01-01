@@ -61,9 +61,15 @@ const usage = `Usage:
   codiprobe mcp --engine IMAGE --accounts FILE --input FILE [--ca FILE] [--out DIR]
       The same check for an AI agent on this machine, as an MCP server on standard input and output. The agent can start it and
       read the result, but sees no logins and can't choose another address, account or engine. Reports go to your cache folder.
-  codiprobe import openapi --file FILE --base URL [--out input.json]
+  codiprobe import openapi --file FILE --base URL [--only /PATH] [--ids FILE] [--personal] [--out input.json]
       Makes a draft of the requests for access or live from an OpenAPI 3 description (JSON or YAML): its GET operations at the
       address of --base. Reads only that file. Fill in the owners and ids it marks as FILL-IN: it never guesses them.
+      --ids names the records of each test account, {"alice": {"order": "1"}, "bob": {"order": "2"}}: every address is then written for each
+      account that has its ids, and left out by name when none has. --personal marks the addresses without an id as personal: each account gets its own answer there.
+      --only keeps the addresses that start with /PATH and may be repeated: make one file for a website and one for its API, with their own accounts.
+  codiprobe import laravel --file FILE --base URL [--only /PATH] [--ids FILE] [--personal] [--out input.json]
+      The same from the routes of a Laravel application: php artisan route:list --json > routes.json. It leaves out, and names, the
+      pages without a login or an id, signed links and routes on another host name.
   codiprobe upload result.json
       Uploads a result that was written earlier.
   codiprobe --version
@@ -106,8 +112,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return access(ctx, args[1:], out)
 	case len(args) >= 1 && args[0] == "mcp":
 		return mcp(ctx, args[1:], os.Stdin, out)
-	case len(args) >= 2 && args[0] == "import" && args[1] == "openapi":
-		return importOpenAPI(ctx, args[2:], out)
+	case len(args) >= 2 && args[0] == "import" && (args[1] == "openapi" || args[1] == "laravel"):
+		return importRequests(ctx, args[1], args[2:], out)
 	case len(args) == 2 && args[0] == "upload":
 		return upload(ctx, args[1], out)
 	}

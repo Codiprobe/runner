@@ -33,3 +33,30 @@ func TestImportThenFillIn(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestImportLaravelWithIDs(t *testing.T) {
+	dir := t.TempDir()
+	list, ids, to := filepath.Join(dir, "routes.json"), filepath.Join(dir, "ids.json"), filepath.Join(dir, "input.json")
+	os.WriteFile(list, []byte(`[{"method":"GET|HEAD","uri":"orders/{order}","middleware":["web","auth"]},{"method":"GET|HEAD","uri":"orders","middleware":["web","auth"]}]`), 0o600)
+	args := []string{"import", "laravel", "--file", list, "--base", "http://localhost:1", "--only", "/orders", "--ids", ids, "--personal", "--out", to}
+	var out bytes.Buffer
+	for _, bad := range []string{`{}`, `{"a": 1}`, `{"a": {"order": [1]}}`, `no`} {
+		os.WriteFile(ids, []byte(bad), 0o600)
+		if err := run(t.Context(), args, &out); err == nil {
+			t.Errorf("ids %s: no error", bad)
+		}
+	}
+	os.WriteFile(ids, []byte(`{"a": {"order": 12345678901234567890}, "b": {"order": "2"}}`), 0o600)
+	if err := run(t.Context(), args, &out); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(to)
+	for _, want := range []string{`/orders/12345678901234567890"`, `/orders/2"`, `"personal": true`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("no %s in %s", want, data)
+		}
+	}
+	if err := filledIn(data); err != nil || strings.Contains(out.String(), "Fill in FILL-IN") {
+		t.Errorf("%v %s", err, out.String())
+	}
+}

@@ -1,5 +1,5 @@
 // Package openapi makes a draft of the requests for an access check (input.json) from an OpenAPI 3 description, in JSON or
-// YAML. The file is not trusted: nothing in it is fetched or run, references to other files are left out, and its size and
+// YAML, or from the list of routes of a Laravel application. The file is not trusted: nothing in it is fetched or run, references to other files are left out, and its size and
 // depth are limited. It never guesses whose record an address is: what a person must fill in stays visible as FILL-IN.
 package openapi
 
@@ -36,6 +36,11 @@ type Request struct {
 	Method string `json:"method"`
 	URL    string `json:"url"`
 	Owner  string `json:"owner"`
+	// Personal is the mark for an address where every account gets its own answer. An import sets it only when asked to.
+	Personal bool `json:"personal,omitempty"`
+
+	path   string   // as the file has it
+	blanks []string // the names of what is still Fill in URL, in order
 }
 
 // Draft is what an import gives: the requests, and what a person should know about them.
@@ -55,9 +60,9 @@ var (
 // Import reads a description. base is where the application runs, such as http://localhost:3000: the servers in the file are
 // never used, because they often name production.
 func Import(data []byte, base string) (*Draft, error) {
-	b, err := url.Parse(base)
-	if err != nil || b.Scheme != "http" && b.Scheme != "https" || b.Host == "" || b.User != nil || b.RawQuery != "" || b.Fragment != "" {
-		return nil, errors.New("the address of the application must look like http://localhost:3000 or http://localhost:3000/api")
+	b, err := application(base)
+	if err != nil {
+		return nil, err
 	}
 	if len(data) > maxFile {
 		return nil, fmt.Errorf("the description is larger than %d MB", maxFile>>20)
@@ -134,6 +139,15 @@ func Import(data []byte, base string) (*Draft, error) {
 	return d, nil
 }
 
+// application is the address where the application runs, as the start of every request.
+func application(base string) (string, error) {
+	b, err := url.Parse(base)
+	if err != nil || b.Scheme != "http" && b.Scheme != "https" || b.Host == "" || b.User != nil || b.RawQuery != "" || b.Fragment != "" {
+		return "", errors.New("the address of the application must look like http://localhost:3000 or http://localhost:3000/api")
+	}
+	return strings.TrimSuffix(b.Scheme+"://"+b.Host+b.EscapedPath(), "/"), nil
+}
+
 // file is the description, and how many keys were looked at: a small file can ask for a lot.
 type file struct {
 	root *yaml.Node
@@ -148,8 +162,9 @@ type parameter struct {
 // request makes the address of one GET operation. A path parameter always stays open, also when the file has an example: an
 // example is not a record of a test account. A required query parameter gets its default or first value, never an example: that
 // can be somebody's real key.
-func request(f *file, base *url.URL, path string, item, op *yaml.Node) (Request, []string, error) {
+func request(f *file, base, path string, item, op *yaml.Node) (Request, []string, error) {
 	missing := []string{"owner"}
+	var blanks []string
 	var params []parameter
 	for _, list := range []*yaml.Node{f.get(item, "parameters"), f.get(op, "parameters")} {
 		if list == nil || list.Kind != yaml.SequenceNode {
@@ -174,18 +189,18 @@ func request(f *file, base *url.URL, path string, item, op *yaml.Node) (Request,
 	last := 0
 	for _, m := range placeholder.FindAllStringSubmatchIndex(path, -1) {
 		name := path[m[2]:m[3]]
-		missing = append(missing, clean(name))
+		missing, blanks = append(missing, clean(name)), append(blanks, name)
 		parts = append(parts, escape(path[last:m[0]]), Fill)
 		last = m[1]
 	}
-	address := strings.TrimSuffix(base.Scheme+"://"+base.Host+base.EscapedPath(), "/") + strings.Join(append(parts, escape(path[last:])), "")
+	address := base + strings.Join(append(parts, escape(path[last:])), "")
 	var query []string
 	for _, p := range params {
 		if p.in != "query" || !p.required {
 			continue
 		}
 		if p.value == "" {
-			missing = append(missing, clean(p.name))
+			missing, blanks = append(missing, clean(p.name)), append(blanks, p.name)
 			p.value = Fill
 		}
 		query = append(query, url.QueryEscape(p.name)+"="+url.QueryEscape(p.value))
@@ -193,7 +208,7 @@ func request(f *file, base *url.URL, path string, item, op *yaml.Node) (Request,
 	if len(query) > 0 {
 		address += "?" + strings.Join(query, "&")
 	}
-	return Request{Method: "GET", URL: address, Owner: Fill}, missing, nil
+	return Request{Method: "GET", URL: address, Owner: Fill, path: path, blanks: blanks}, missing, nil
 }
 
 func read(f *file, n *yaml.Node) parameter {

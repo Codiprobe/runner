@@ -4,6 +4,13 @@ Every release in [github.com/codiprobe/runner](https://github.com/codiprobe/runn
 message. Binaries for Linux, macOS and Windows, an SBOM and a `SHA256SUMS` file are attached to the release; the Docker image is
 `ghcr.io/codiprobe/runner:vX.Y.Z` (`:latest` for stable releases).
 
+## 0.1.0-rc.13
+
+- New: `codiprobe import laravel` makes a draft of the requests for an access check from `php artisan route:list --json`. It names what it leaves out.
+- `codiprobe import`: `--ids` fills in the records of each test account, `--personal` marks the addresses without an id, and `--only /path` keeps one part of the application.
+- `codiprobe access`: the conclusion also names the requests that need a look by hand, next to a finding and in a run that is not complete.
+- `codiprobe mcp`: the description of the tool explains every verdict, the order of the accounts and the shortened addresses.
+
 ## 0.1.0-rc.12
 
 - New command `codiprobe access`: checks who can see what in an application on this machine, over `http://` or `https://`, without a workspace. It

@@ -128,6 +128,13 @@ func TestJudgeAccess(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
+	lead := row(a.URL, "a", "owner", "different", "refused")
+	if got := judgeAccess(&live.Summary{Results: &live.Results{Accounts: []string{"a", "b"}, Asked: 2, Grid: []live.ResultRow{lead}}}, ""); got.Outcome != "incomplete" || !strings.Contains(got.Conclusion, "1 of 2 requests need a look by hand") {
+		t.Errorf("a lead in a run that is not complete: %s", got.Conclusion)
+	}
+	if got := judgeAccess(&live.Summary{Findings: map[string]int{"high": 1}, Results: &live.Results{Accounts: []string{"a", "b"}, Asked: 2, Grid: []live.ResultRow{lead, b}}}, "").Conclusion; got != "found: 1 high. In all, 1 of 2 requests need a look by hand" {
+		t.Errorf("leads next to a finding: %s", got)
+	}
 	if got := judgeAccess(&live.Summary{Results: &live.Results{Findings: []live.ResultFinding{{}}}}, "").Outcome; got != "found" {
 		t.Errorf("a finding without a count: %s", got)
 	}

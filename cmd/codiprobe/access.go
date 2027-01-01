@@ -223,8 +223,14 @@ func judgeAccess(sum *live.Summary, report string) *accessResult {
 	switch asked := sum.Results.Asked; {
 	case len(found) > 0 || len(sum.Results.Findings) > 0:
 		r.Outcome, r.Conclusion = "found", "found: "+strings.Join(found, ", ")
+		if look > 0 {
+			r.Conclusion += fmt.Sprintf(". In all, %d of %d requests need a look by hand", look, asked)
+		}
 	case r.Tested < asked || asked == 0 || sum.Results.LeftOut > 0:
 		r.Outcome, r.Conclusion = "incomplete", fmt.Sprintf("nothing found, but only %d of %d requests were tested completely: see the report", r.Tested, asked)
+		if look > 0 {
+			r.Conclusion = fmt.Sprintf("nothing proven, but %d of %d requests need a look by hand, and only %d were tested completely: see the report", look, asked, r.Tested)
+		}
 	case look > 0:
 		r.Outcome, r.Conclusion = "incomplete", fmt.Sprintf("nothing proven, but %d of %d requests need a look by hand: another account, or nobody, got an answer that is not the owner's, or an empty one. If that is correct, mark the request in the input", look, asked)
 	case len(noLogin) > 0: // refused because the login expired looks the same as refused because the application is right

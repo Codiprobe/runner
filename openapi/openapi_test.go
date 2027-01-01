@@ -40,11 +40,11 @@ func TestImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Request{
-		{"GET", "http://localhost:3000/api/orders?status=open&api_key=FILL-IN&since=FILL-IN&pwd=FILL-IN", Fill},
-		{"GET", "http://localhost:3000/api/orders/FILL-IN/lines/FILL-IN?lang=nl", Fill},
+	want := []string{
+		"FILL-IN http://localhost:3000/api/orders?status=open&api_key=FILL-IN&since=FILL-IN&pwd=FILL-IN",
+		"FILL-IN http://localhost:3000/api/orders/FILL-IN/lines/FILL-IN?lang=nl",
 	}
-	if !slices.Equal(d.Requests, want) {
+	if !slices.Equal(urls(d), want) || d.Requests[0].Method != "GET" {
 		t.Errorf("requests %+v", d.Requests)
 	}
 	if want := []string{"GET /orders: owner, api_key, since, pwd", "GET /orders/{orderId}/lines/{line}: owner, orderId, line"}; !slices.Equal(d.Missing, want) {

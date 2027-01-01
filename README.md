@@ -63,9 +63,12 @@ codiprobe access --engine IMAGE --accounts accounts.json --input input.json
 `accounts.json` holds at least two test accounts, `{"alice": {"headers": {"Cookie": "..."}, "hosts": ["localhost:3000"]}, ...}`, and `input.json` the requests with
 their owner, `{"requests": [{"url": "http://localhost:3000/orders/1", "owner": "alice"}]}`. Every request goes out as its owner, as every other account and without a login.
 `codiprobe import openapi --file openapi.yaml --base http://localhost:3000` makes a draft of `input.json` from an OpenAPI 3 description; you fill in the owners and ids.
+For a Laravel application: `php artisan route:list --json > routes.json`, then `codiprobe import laravel --file routes.json --base http://localhost:8000`. It names what it leaves out, such as
+pages without a login or an id. With `--ids ids.json`, `{"alice": {"order": "1"}, "bob": {"order": "2"}}`, every address is written for each account that has its ids. `--personal` marks the
+addresses without an id as personal, and `--only /api` keeps one part: use a file of its own, with its own accounts, for a website and for its API.
 Three marks say what is correct for an address, so that it is not reported: `"public": true` (everybody may have it, also without a login), `"allowed": ["carol"]` (these
 accounts may have it too) and `"personal": true` (every account gets its own answer, such as a list of its orders; getting the owner's list is still reported). For a personal
-list, give every account at least one record: two empty lists look the same.
+list, give every account at least one record: two empty lists look the same, and prove nothing.
 **In a pipeline:** exit code 0 means that every request was tested and nothing was found, 3 that something was found, 4 that not every request could be tested (such as an expired login) or that an answer needs a look by hand
 and 1 that it did not run. Give every account, for every application, at least one request of its own that needs a login, such as its profile: without one, nothing shows that its login still works, and the exit code is 4. `--json` prints the result, without answers, logins or values from the query of an address.
 
